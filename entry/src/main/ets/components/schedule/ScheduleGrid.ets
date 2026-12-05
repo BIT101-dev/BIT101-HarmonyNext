@@ -186,7 +186,7 @@ export struct ScheduleGrid {
         // 让13节课(Row)平分 100% 的高度
         .layoutWeight(1)
 
-        .border({ width: { bottom: (idx === this.periods().length - 1 || !this.showDivider ? 0 : 1) }, color: '#E5E7EB' })
+        .border({ width: { bottom: (idx === this.periods().length - 1 || !this.showDivider ? 0 : 1) }, color: $r('sys.color.ohos_id_color_list_separator') })
       })
     }
     .width(this.rightAreaWidth)

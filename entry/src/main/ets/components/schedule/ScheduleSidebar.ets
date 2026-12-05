@@ -44,7 +44,7 @@ export struct ScheduleSidebar {
         Column() {
           Text(this.periodTimeTextStart(p))
             .fontSize(this.baseFont)
-            .fontColor('#6B7280')
+            .fontColor($r('sys.color.ohos_id_color_text_secondary'))
             .textAlign(TextAlign.Center)
 
           Text(this.periodNumText(p))
@@ -54,14 +54,14 @@ export struct ScheduleSidebar {
 
           Text(this.periodTimeTextEnd(p))
             .fontSize(this.baseFont)
-            .fontColor('#6B7280')
+            .fontColor($r('sys.color.ohos_id_color_text_secondary'))
             .textAlign(TextAlign.Center)
         }
         // ✅ 修复 2：使用 layoutWeight(1) 让 13 节课平分高度
         .layoutWeight(1)
         // ✅ 修复 3：让文本垂直居中
         .justifyContent(FlexAlign.Center)
-        .border({ width: { bottom: (p === this.periods().length || !this.showDivider ? 0 : 1) }, color: '#E5E7EB' })
+        .border({ width: { bottom: (p === this.periods().length || !this.showDivider ? 0 : 1) }, color: $r('sys.color.ohos_id_color_list_separator') })
         .padding(2)
       })
     }

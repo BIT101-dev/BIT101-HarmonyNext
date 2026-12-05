@@ -260,20 +260,6 @@ export default struct DdlList {
     return first;
   }
 
-  private getEventColor(event: DdlItem): string {
-    const text: string = (event.title ?? '').toLowerCase();
-    if (text.includes('考试') || text.includes('exam')) {
-      return '#F97373';
-    }
-    if (text.includes('实验') || text.includes('lab')) {
-      return '#60A5FA';
-    }
-    if (text.includes('测验') || text.includes('quiz')) {
-      return '#FBBF24';
-    }
-    return '#34D399';
-  }
-
   // ---------- 点击 / 弹框 ----------
 
   private onItemClick(event: DdlItem): void {
@@ -421,16 +407,17 @@ export default struct DdlList {
       if (spec.action === 'add') {
         SymbolGlyph($r('sys.symbol.plus'))
           .fontSize(spec.iconVp)
-          .fontColor(['#0A59F7'])
+          .fontColor([$r('sys.color.ohos_id_color_text_primary_activated')])
       } else {
         SymbolGlyph($r('sys.symbol.gearshape'))
           .fontSize(spec.iconVp)
-          .fontColor(['#0A59F7'])
+          .fontColor([$r('sys.color.ohos_id_color_text_primary_activated')])
       }
     }
     .width(spec.sizeVp)
     .height(spec.sizeVp)
-    .backgroundColor('#DDEBFF')
+    .backgroundColor($r('app.color.schedule_tint'))
+    .id('ddl-fab-' + spec.action)
     .onClick(() => {
       if (spec.action === 'add') {
         this.openCreateEditor();
@@ -448,7 +435,7 @@ export default struct DdlList {
     Column() {
       Text(getDdlEmptyText())
         .fontSize(14)
-        .fontColor('#4B5563')
+        .fontColor($r('sys.color.ohos_id_color_text_secondary'))
         .textAlign(TextAlign.Center)
         .width('100%')
         .padding({
@@ -457,7 +444,7 @@ export default struct DdlList {
           top: getDdlEmptyLayoutSpec().verticalInnerPaddingVp,
           bottom: getDdlEmptyLayoutSpec().verticalInnerPaddingVp,
         })
-        .backgroundColor('#E5E7EB')
+        .backgroundColor($r('sys.color.ohos_id_color_list_separator'))
         .borderRadius(getDdlEmptyLayoutSpec().cornerRadiusVp)
     }
     .width('100%')
@@ -492,7 +479,7 @@ export default struct DdlList {
       .enabled(!this.isFetchingLexue)
       .height(44)
       .padding({ left: 18, right: 18 })
-      .backgroundColor('#2563EB')
+      .backgroundColor($r('sys.color.ohos_id_color_emphasize'))
       .onClick(() => this.fetchLexueCalendar())
     }
     .width('100%')
@@ -523,7 +510,7 @@ export default struct DdlList {
           Column() {
             Text('加载中…')
               .fontSize(14)
-              .fontColor('#9CA3AF')
+              .fontColor($r('sys.color.ohos_id_color_text_tertiary'))
               .margin({ top: 24 })
           }
           .width('100%')
@@ -579,17 +566,18 @@ export default struct DdlList {
       .padding({ left: 10, right: 10, top: 0, bottom: 0 })
       .width('100%')
       .height('100%')
-      .backgroundColor('#F3F4F6')
+      .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+      .id('ddl-list-page')
 
       this.FloatingButtons()
 
       if (this.loadError.length > 0) {
         Column({ space: 6 }) {
-          Text(this.loadError).fontSize(13).fontColor('#B42318')
+          Text(this.loadError).fontSize(13).fontColor($r('sys.color.ohos_id_color_warning'))
           Button('重试').onClick(() => {
             this.loadSubscribeState().then(() => this.loadDdl()).then(() => this.autoSyncDdlFromLexue());
           })
-        }.padding(12).backgroundColor('#FFF5F5').borderRadius(12).align(Alignment.Top)
+        }.padding(12).backgroundColor($r('app.color.inline_error_bg')).borderRadius(12).align(Alignment.Top)
       }
 
       // 顶层：详情弹框（只在需要时挂载）
@@ -788,7 +776,7 @@ struct DdlEditOverlay {
       Row({ space: 6 }) {
         Text(this.dateText.length > 0 ? this.dateText : this.editModel().datePlaceholder)
           .fontSize(14)
-          .fontColor('#334155')
+          .fontColor($r('sys.color.ohos_id_color_text_primary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -796,7 +784,7 @@ struct DdlEditOverlay {
       .width('100%')
     }
     .height(44)
-    .backgroundColor('#E9F1FF')
+    .backgroundColor($r('app.color.schedule_tint'))
     .onClick(() => this.showDatePicker())
   }
 
@@ -806,7 +794,7 @@ struct DdlEditOverlay {
       Row({ space: 6 }) {
         Text(this.timeText.length > 0 ? this.timeText : this.editModel().timePlaceholder)
           .fontSize(14)
-          .fontColor(this.canPickTime() ? '#334155' : '#94A3B8')
+          .fontColor(this.canPickTime() ? $r('sys.color.ohos_id_color_text_primary') : $r('sys.color.ohos_id_color_text_tertiary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -815,7 +803,7 @@ struct DdlEditOverlay {
     }
     .height(44)
     .enabled(this.canPickTime())
-    .backgroundColor('#E9F1FF')
+    .backgroundColor($r('app.color.schedule_tint'))
     .onClick(() => this.showTimePicker())
   }
 
@@ -874,7 +862,7 @@ struct DdlEditOverlay {
             Text('取消')
               .fontSize(16)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#0A59F7')
+              .fontColor($r('sys.color.ohos_id_color_text_primary_activated'))
               .textAlign(TextAlign.Center)
               .height('100%')
               .layoutWeight(1)
@@ -883,12 +871,12 @@ struct DdlEditOverlay {
             Divider()
               .vertical(true)
               .height(28)
-              .color('#E5E7EB')
+              .color($r('sys.color.ohos_id_color_list_separator'))
 
             Text('确定')
               .fontSize(16)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#0A59F7')
+              .fontColor($r('sys.color.ohos_id_color_text_primary_activated'))
               .textAlign(TextAlign.Center)
               .height('100%')
               .layoutWeight(1)
@@ -900,7 +888,7 @@ struct DdlEditOverlay {
         }
         .padding({ left: 24, right: 24, top: 22, bottom: 16 })
         .width('88%')
-        .backgroundColor('#FFFFFF')
+        .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
         .borderRadius(24)
         .align(Alignment.Center)
       }
@@ -928,7 +916,7 @@ struct DdlEditOverlay {
         if (this.errorText.length > 0) {
           Text(this.errorText)
             .fontSize(12)
-            .fontColor('#EF4444')
+            .fontColor($r('sys.color.ohos_id_color_warning'))
             .width('100%')
         }
 
@@ -967,7 +955,7 @@ struct DdlEditOverlay {
           Button(this.editModel().confirmText)
             .type(ButtonType.Capsule)
             .layoutWeight(1)
-            .backgroundColor('#10B981')
+            .backgroundColor($r('sys.color.ohos_id_color_emphasize'))
             .fontColor(Color.White)
             .onClick(() => this.submit())
         }
@@ -975,7 +963,8 @@ struct DdlEditOverlay {
       }
       .padding(16)
       .width('86%')
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
+      .id('ddl-editor')
       .borderRadius(12)
       .align(Alignment.Center)
 

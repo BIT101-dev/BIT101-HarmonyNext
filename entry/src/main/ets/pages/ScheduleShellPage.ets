@@ -63,14 +63,14 @@ export default struct ScheduleShellPage {
       Text(label)
         .fontSize(18)
         .fontWeight(this.current === key ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.current === key ? '#111827' : '#6B7280')
+        .fontColor(this.current === key ? $r('sys.color.ohos_id_color_text_primary') : $r('sys.color.ohos_id_color_text_secondary'))
         .width('100%')
         .textAlign(TextAlign.Center)
     }
     .layoutWeight(1)
     .height('100%')
     .borderRadius(21)
-    .backgroundColor(this.current === key ? '#FFFFFF' : Color.Transparent)
+    .backgroundColor(this.current === key ? $r('sys.color.ohos_id_color_card_bg') : Color.Transparent)
     .onClick(() => {
       this.current = key
     })
@@ -84,7 +84,7 @@ export default struct ScheduleShellPage {
       Row() { }
       .width('100%')
       .height(42)
-      .backgroundColor('#E5E7EB')
+      .backgroundColor($r('app.color.schedule_track'))
       .borderRadius(24)
 
       // 最上层：真正可点击的文字区域
@@ -131,7 +131,8 @@ export default struct ScheduleShellPage {
         .width('100%')
         .clip(true)
       }
-      .backgroundColor('#F7F7F7')
+      .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+    .id('schedule-shell')
       .height('100%')
       .width('100%')
 

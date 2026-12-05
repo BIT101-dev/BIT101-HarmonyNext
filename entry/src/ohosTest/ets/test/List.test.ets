@@ -1,4 +1,5 @@
 import scheduleSnapshotDeviceTest from './ScheduleSnapshot.test';
+import themeRuntimeTest from './ThemeRuntime.test';
 import scheduleWidgetDeliveryTest from '../../../test/ScheduleWidgetDelivery.test';
 import teachingCenterCookiesDeviceTest from './TeachingCenterCookies.test';
 import teachingCenterPoolTest from '../../../test/TeachingCenterPool.test';
@@ -46,6 +47,7 @@ export default function testsuite() {
   teachingCenterScopeTest();
   teachingCenterTest();
   abilityTest();
+  themeRuntimeTest();
   communityRequestTest();
   loginCoordinatorTest();
   bit101LoginFlowTest();

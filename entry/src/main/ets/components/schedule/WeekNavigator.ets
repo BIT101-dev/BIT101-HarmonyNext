@@ -19,8 +19,8 @@ export struct WeekNavigator {
 
   @State private offsetY: number = 0
   private dragStartOffsetY: number = 0
-  private readonly iconColor: string = '#0A59F7'
-  private readonly containerColor: string = '#DDEBFF'
+  private readonly iconColor: Resource = $r('sys.color.ohos_id_color_text_primary_activated')
+  private readonly containerColor: Resource = $r('app.color.schedule_tint')
 
   private clampOffsetY(nextOffsetY: number): number {
     return clampScheduleFabOffsetY(

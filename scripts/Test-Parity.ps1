@@ -121,6 +121,7 @@ try {
       }
       $powerShellPath = (Get-Process -Id $PID).Path
       Invoke-ParityStage 'release-share' $powerShellPath @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Test-ParityShare.ps1'), '-DevEcoPath', $DevEcoPath, '-Device', $Device)
+      Invoke-ParityStage 'release-theme' $powerShellPath @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Test-ParityTheme.ps1'), '-DevEcoPath', $DevEcoPath, '-Device', $Device, '-OutputDir', (Join-Path $evidencePath 'theme'), '-BundleName', $BundleName)
       Invoke-ParityStage 'release-crash' 'devecocli' @('log', '--device', $Device, '--bundle-name', $BundleName, '--crash')
       if (!(Get-Content -Raw (Join-Path $evidencePath 'release-crash.log')).Contains('No crash logs found')) {
         throw 'Crash records require review. See release-crash.log.'

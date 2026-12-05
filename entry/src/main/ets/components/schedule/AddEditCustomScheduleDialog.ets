@@ -54,7 +54,7 @@ export struct AddEditCustomScheduleDialog {
     Column() {
       Text(label)
         .fontSize(12)
-        .fontColor('#6B7280')
+        .fontColor($r('sys.color.ohos_id_color_text_secondary'))
         .width('100%')
       TextInput({ text: value, placeholder })
         .height(42)
@@ -78,7 +78,7 @@ export struct AddEditCustomScheduleDialog {
         Text(this.item ? '编辑自定义日程' : '新增自定义日程')
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#111827')
+          .fontColor($r('sys.color.ohos_id_color_text_primary'))
           .width('100%')
           .margin({ bottom: 12 })
 
@@ -102,7 +102,7 @@ export struct AddEditCustomScheduleDialog {
 
             Text('备注')
               .fontSize(12)
-              .fontColor('#6B7280')
+              .fontColor($r('sys.color.ohos_id_color_text_secondary'))
               .width('100%')
             TextArea({ text: this.descriptionText, placeholder: '可选' })
               .height(90)
@@ -115,7 +115,7 @@ export struct AddEditCustomScheduleDialog {
             if (this.errorText.length > 0) {
               Text(this.errorText)
                 .fontSize(12)
-                .fontColor('#DC2626')
+                .fontColor($r('sys.color.ohos_id_color_warning'))
                 .margin({ top: 8 })
                 .width('100%')
             }
@@ -127,8 +127,8 @@ export struct AddEditCustomScheduleDialog {
         Row({ space: 12 }) {
           Button('取消')
             .type(ButtonType.Capsule)
-            .backgroundColor('#F3F4F6')
-            .fontColor('#111827')
+            .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+            .fontColor($r('sys.color.ohos_id_color_text_primary'))
             .onClick(() => this.onCancel())
             .layoutWeight(1)
 
@@ -141,7 +141,7 @@ export struct AddEditCustomScheduleDialog {
         .margin({ top: 14 })
       }
       .padding(20)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
       .borderRadius(16)
       .width('88%')
       .height('78%')

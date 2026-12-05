@@ -24,10 +24,10 @@ export struct ExamDetailDialog {
     Column() {
       Text(label)
         .fontSize(this.baseFont)
-        .fontColor('#6B7280')
+        .fontColor($r('sys.color.ohos_id_color_text_secondary'))
       Text(this.textOrDash(value))
         .fontSize(this.baseFont + 1)
-        .fontColor('#111827')
+        .fontColor($r('sys.color.ohos_id_color_text_primary'))
         .margin({ top: 4 })
     }
     .width('100%')
@@ -47,14 +47,14 @@ export struct ExamDetailDialog {
           Text(this.exam ? this.exam.name : '考试安排')
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
-            .fontColor('#111827')
+            .fontColor($r('sys.color.ohos_id_color_text_primary'))
             .layoutWeight(1)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
 
           Text('X')
             .fontSize(18)
-            .fontColor('#9CA3AF')
+            .fontColor($r('sys.color.ohos_id_color_text_tertiary'))
             .onClick(() => this.onClose())
         }
         .margin({ bottom: 12 })
@@ -62,7 +62,7 @@ export struct ExamDetailDialog {
         Row() {}
           .height(1)
           .width('100%')
-          .backgroundColor('#E5E7EB')
+          .backgroundColor($r('sys.color.ohos_id_color_list_separator'))
           .margin({ bottom: 12 })
 
         Scroll() {
@@ -82,7 +82,7 @@ export struct ExamDetailDialog {
           .margin({ top: 12 })
       }
       .padding(20)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
       .borderRadius(16)
       .width('86%')
       .height('70%')

@@ -316,7 +316,7 @@ struct FreeClassroomSettingPage {
       if (shouldRenderFreeClassroomSettingsInlineError(this.errorText)) {
         Text(this.errorText)
           .fontSize(12)
-          .fontColor('#B91C1C')
+          .fontColor($r('sys.color.ohos_id_color_warning'))
           .margin({ top: 8, left: 4, right: 4 })
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -477,7 +477,7 @@ struct FreeClassroomCampusSelectOverlay {
           Column({ space: 12 }) {
             Text(this.errorText)
             .fontSize(14)
-            .fontColor('#B91C1C')
+            .fontColor($r('sys.color.ohos_id_color_warning'))
             .textAlign(TextAlign.Center)
             .width('100%')
             .padding({ left: 24, right: 24 })

@@ -256,11 +256,11 @@ export struct CourseDetailDialog {
       Text(label)
         .fontSize(this.baseFont)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#6B7280')
+        .fontColor($r('sys.color.ohos_id_color_text_secondary'))
 
       Text(this.textOrDash(value))
         .fontSize(this.baseFont + 1)
-        .fontColor('#111827')
+        .fontColor($r('sys.color.ohos_id_color_text_primary'))
         .margin({ top: 4 })
     }
     .width('100%')
@@ -289,14 +289,14 @@ export struct CourseDetailDialog {
               .fontWeight(FontWeight.Bold)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .fontColor('#111827')
+              .fontColor($r('sys.color.ohos_id_color_text_primary'))
 
             // 标题下方的一行轻量信息：日期 / 星期 / 主教室
             Row() {
               if (this.evDateStr().length > 0) {
                 Text(this.evDateStr())
                   .fontSize(this.baseFont)
-                  .fontColor('#6B7280')
+                  .fontColor($r('sys.color.ohos_id_color_text_secondary'))
               }
 
               if (this.evWeekdayStr().length > 0) {
@@ -305,7 +305,7 @@ export struct CourseDetailDialog {
                   this.evWeekdayStr()
                 )
                   .fontSize(this.baseFont)
-                  .fontColor('#6B7280')
+                  .fontColor($r('sys.color.ohos_id_color_text_secondary'))
               }
 
               if (this.roomMain().length > 0) {
@@ -314,7 +314,7 @@ export struct CourseDetailDialog {
                   this.roomMain()
                 )
                   .fontSize(this.baseFont)
-                  .fontColor('#6B7280')
+                  .fontColor($r('sys.color.ohos_id_color_text_secondary'))
               }
             }
             .margin({ top: 4 })
@@ -324,7 +324,7 @@ export struct CourseDetailDialog {
           // 头部右侧关闭小按钮（点它也能关闭）
           Text('✕')
             .fontSize(18)
-            .fontColor('#9CA3AF')
+            .fontColor($r('sys.color.ohos_id_color_text_tertiary'))
             .margin({ left: 12 })
             .onClick(() => this.handleCloseBtn())
         }
@@ -334,7 +334,7 @@ export struct CourseDetailDialog {
         Row() { }
         .height(1)
         .width('100%')
-        .backgroundColor('#E5E7EB')
+        .backgroundColor($r('sys.color.ohos_id_color_list_separator'))
         .margin({ bottom: 8 })
 
         // ====== 可滚动内容区域 ======
@@ -351,11 +351,11 @@ export struct CourseDetailDialog {
                   Text('教师')
                     .fontSize(this.baseFont)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#6B7280')
+                    .fontColor($r('sys.color.ohos_id_color_text_secondary'))
 
                   Text(this.evTeacher())
                     .fontSize(this.baseFont + 1)
-                    .fontColor('#111827')
+                    .fontColor($r('sys.color.ohos_id_color_text_primary'))
                     .margin({ top: 4 })
                 }
                 .margin({ bottom: 12 })
@@ -363,7 +363,7 @@ export struct CourseDetailDialog {
                 Row() { }
                 .height(1)
                 .width('100%')
-                .backgroundColor('#F3F4F6')
+                .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
                 .margin({ bottom: 12 })
               }
 
@@ -373,7 +373,7 @@ export struct CourseDetailDialog {
                   Text('时间')
                     .fontSize(this.baseFont)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#6B7280')
+                    .fontColor($r('sys.color.ohos_id_color_text_secondary'))
 
                   // 日期 + 星期的小行
                   if (this.evDateStr().length > 0 || this.evWeekdayStr().length > 0) {
@@ -381,7 +381,7 @@ export struct CourseDetailDialog {
                       if (this.evDateStr().length > 0) {
                         Text(this.evDateStr())
                           .fontSize(this.baseFont + 1)
-                          .fontColor('#111827')
+                          .fontColor($r('sys.color.ohos_id_color_text_primary'))
                       }
                       if (this.evWeekdayStr().length > 0) {
                         Text(
@@ -389,7 +389,7 @@ export struct CourseDetailDialog {
                           this.evWeekdayStr()
                         )
                           .fontSize(this.baseFont)
-                          .fontColor('#4B5563')
+                          .fontColor($r('sys.color.ohos_id_color_text_secondary'))
                       }
                     }
                     .margin({ top: 4 })
@@ -399,7 +399,7 @@ export struct CourseDetailDialog {
                   if (this.evTimeStr().length > 0) {
                     Text(this.evTimeStr())
                       .fontSize(this.baseFont)
-                      .fontColor('#4B5563')
+                      .fontColor($r('sys.color.ohos_id_color_text_secondary'))
                       .margin({ top: 4 })
                   }
 
@@ -407,7 +407,7 @@ export struct CourseDetailDialog {
                   if (this.evPeriodsStr().length > 0) {
                     Text(this.evPeriodsStr())
                       .fontSize(this.baseFont)
-                      .fontColor('#6B7280')
+                      .fontColor($r('sys.color.ohos_id_color_text_secondary'))
                       .margin({ top: 4 })
                   }
                 }
@@ -416,7 +416,7 @@ export struct CourseDetailDialog {
                 Row() { }
                 .height(1)
                 .width('100%')
-                .backgroundColor('#F3F4F6')
+                .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
                 .margin({ bottom: 12 })
               }
 
@@ -426,17 +426,17 @@ export struct CourseDetailDialog {
                   Text('地点')
                     .fontSize(this.baseFont)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#6B7280')
+                    .fontColor($r('sys.color.ohos_id_color_text_secondary'))
 
                   Text(this.roomMain())
                     .fontSize(this.baseFont + 1)
-                    .fontColor('#111827')
+                    .fontColor($r('sys.color.ohos_id_color_text_primary'))
                     .margin({ top: 4 })
 
                   if (this.roomSub().length > 0) {
                     Text(this.roomSub())
                       .fontSize(this.baseFont)
-                      .fontColor('#6B7280')
+                      .fontColor($r('sys.color.ohos_id_color_text_secondary'))
                       .margin({ top: 4 })
                   }
                 }
@@ -457,7 +457,7 @@ export struct CourseDetailDialog {
         .margin({ top: 18 })
       }
       .padding(20)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('sys.color.ohos_id_color_dialog_bg'))
       .borderRadius(16)
       .width('86%')
       .height('80%') // 防止内容太多撑满屏幕

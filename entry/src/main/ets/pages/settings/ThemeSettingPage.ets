@@ -113,6 +113,7 @@ struct ThemeSettingPage {
     }
     .height('100%')
     .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+    .id('theme-page')
   }
 }
 

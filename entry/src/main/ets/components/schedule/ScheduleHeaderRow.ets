@@ -27,12 +27,12 @@ export struct ScheduleHeaderRow {
       Text(this.weekNoText)
         .fontSize(12)
         .fontWeight(FontWeight.Bold)
-        .fontColor('#0EA5E9')
+        .fontColor($r('sys.color.ohos_id_color_text_primary_activated'))
         .textAlign(TextAlign.Center)
-      Text('周').fontSize(12).fontColor('#6B7280').textAlign(TextAlign.Center)
+      Text('周').fontSize(12).fontColor($r('sys.color.ohos_id_color_text_secondary')).textAlign(TextAlign.Center)
     }
     .padding(4)
-    .backgroundColor('#F3F4F6')
+    .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
     .borderRadius(10)
   }
 
@@ -42,16 +42,16 @@ export struct ScheduleHeaderRow {
       Text(`周${['日', '一', '二', '三', '四', '五', '六'][d.getDay()]}`)
         .fontSize(12)
         .fontWeight(this.shouldHighlight(active) ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.shouldHighlight(active) ? '#0EA5E9' : '#6B7280')
+        .fontColor(this.shouldHighlight(active) ? $r('sys.color.ohos_id_color_text_primary_activated') : $r('sys.color.ohos_id_color_text_secondary'))
         .textAlign(TextAlign.Center)
 
       Text(`${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`)
         .fontSize(12)
-        .fontColor(this.shouldHighlight(active) ? '#0EA5E9' : '#6B7280')
+        .fontColor(this.shouldHighlight(active) ? $r('sys.color.ohos_id_color_text_primary_activated') : $r('sys.color.ohos_id_color_text_secondary'))
         .textAlign(TextAlign.Center)
     }
     .padding(4)
-    .backgroundColor(this.shouldHighlight(active) ? '#E0F2FE' : '#F3F4F6')
+    .backgroundColor(this.shouldHighlight(active) ? $r('app.color.schedule_tint') : $r('sys.color.ohos_id_color_sub_background'))
     .borderRadius(10)
   }
 

@@ -969,8 +969,8 @@ export default struct SchedulePage {
           Text(this.syncStatus || '加载中…').fontSize(16)
         } else if (this.err.length > 0) {
           Column() {
-            Text('加载失败').fontColor('#ef4444').fontSize(16)
-            Text(this.err).fontColor('#ef4444').fontSize(12).maxLines(3)
+            Text('加载失败').fontColor($r('sys.color.ohos_id_color_warning')).fontSize(16)
+            Text(this.err).fontColor($r('sys.color.ohos_id_color_warning')).fontSize(12).maxLines(3)
             Button('重试').type(ButtonType.Capsule).onClick(() => { this.loadLocalFirst(true) }).margin({ top: 8 })
           }
         } else {

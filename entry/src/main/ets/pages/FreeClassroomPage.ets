@@ -212,11 +212,11 @@ export default struct FreeClassroomPage {
     Stack({ alignContent: Alignment.BottomStart }) {
       Text(text)
         .fontSize(14)
-        .fontColor('#334155')
+        .fontColor($r('sys.color.ohos_id_color_text_primary'))
         .textAlign(TextAlign.Center)
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-        .backgroundColor('#E9F1FF')
+        .backgroundColor($r('app.color.schedule_tint'))
         .borderRadius(8)
       Progress({ value: 25, total: 100, type: ProgressType.Linear })
         .width('96%')
@@ -231,11 +231,11 @@ export default struct FreeClassroomPage {
   private MessageTip(text: string) {
     Text(text)
       .fontSize(14)
-      .fontColor('#475569')
+      .fontColor($r('sys.color.ohos_id_color_text_secondary'))
       .textAlign(TextAlign.Center)
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .backgroundColor('#E9F1FF')
+      .backgroundColor($r('app.color.schedule_tint'))
       .borderRadius(8)
       .margin({ left: 10, right: 10, top: 5, bottom: 5 })
   }
@@ -247,13 +247,13 @@ export default struct FreeClassroomPage {
         Text(building.buildingName)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#111827')
+          .fontColor($r('sys.color.ohos_id_color_text_primary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
         Text(building.campusName)
           .fontSize(12)
-          .fontColor('#64748B')
+          .fontColor($r('sys.color.ohos_id_color_text_secondary'))
           .margin({ top: 4 })
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -264,7 +264,7 @@ export default struct FreeClassroomPage {
 
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(22)
-        .fontColor(['#64748B'])
+        .fontColor([$r('sys.color.ohos_id_color_text_secondary')])
         .rotate({ angle: this.isExpanded(building.buildingIndex) ? 90 : 0 })
     }
     .width('100%')
@@ -274,7 +274,7 @@ export default struct FreeClassroomPage {
       top: FREE_CLASSROOM_ITEM_INNER_TOP_PADDING_VP,
       bottom: FREE_CLASSROOM_ITEM_INNER_BOTTOM_PADDING_VP,
     })
-    .backgroundColor(this.isExpanded(building.buildingIndex) ? '#EAF1FF' : '#FFFFFF')
+    .backgroundColor(this.isExpanded(building.buildingIndex) ? $r('app.color.schedule_tint') : $r('sys.color.ohos_id_color_card_bg'))
     .borderRadius(8)
     .onClick(() => {
       this.toggleBuilding(building);
@@ -288,13 +288,13 @@ export default struct FreeClassroomPage {
         Text(row.classroomName)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.classroomStatus(row).isFreeNow ? '#064E3B' : '#7F1D1D')
+          .fontColor(this.classroomStatus(row).isFreeNow ? $r('app.color.classroom_free_text') : $r('app.color.classroom_busy_text'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
         Text(`空闲时段: ${row.freePeriodsText}`)
           .fontSize(12)
-          .fontColor(this.classroomStatus(row).isFreeNow ? '#047857' : '#991B1B')
+          .fontColor(this.classroomStatus(row).isFreeNow ? $r('app.color.classroom_free_text') : $r('app.color.classroom_busy_text'))
           .margin({ top: 4 })
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -306,13 +306,13 @@ export default struct FreeClassroomPage {
       Column() {
         Text(this.classroomStatus(row).statusText)
           .fontSize(13)
-          .fontColor(this.classroomStatus(row).isFreeNow ? '#065F46' : '#7F1D1D')
+          .fontColor(this.classroomStatus(row).isFreeNow ? $r('app.color.classroom_free_text') : $r('app.color.classroom_busy_text'))
           .maxLines(2)
           .textAlign(TextAlign.End)
         if (this.classroomStatus(row).detailText.length > 0) {
           Text(this.classroomStatus(row).detailText)
             .fontSize(12)
-            .fontColor(this.classroomStatus(row).isFreeNow ? '#047857' : '#991B1B')
+            .fontColor(this.classroomStatus(row).isFreeNow ? $r('app.color.classroom_free_text') : $r('app.color.classroom_busy_text'))
             .margin({ top: 3 })
             .textAlign(TextAlign.End)
         }
@@ -327,7 +327,7 @@ export default struct FreeClassroomPage {
       top: FREE_CLASSROOM_ITEM_INNER_TOP_PADDING_VP,
       bottom: FREE_CLASSROOM_ITEM_INNER_BOTTOM_PADDING_VP,
     })
-    .backgroundColor(this.classroomStatus(row).isFreeNow ? '#DFF3EA' : '#F7E3E7')
+    .backgroundColor(this.classroomStatus(row).isFreeNow ? $r('app.color.classroom_free_bg') : $r('app.color.classroom_busy_bg'))
     .borderRadius(8)
   }
 
@@ -335,9 +335,9 @@ export default struct FreeClassroomPage {
   private ExpandedBuildingContent(building: BuildingInfo) {
     Column({ space: 8 }) {
       if (this.findBuildingState(building.buildingIndex).errorText.length > 0) {
-        Text(this.findBuildingState(building.buildingIndex).errorText).fontSize(13).fontColor('#B42318')
+        Text(this.findBuildingState(building.buildingIndex).errorText).fontSize(13).fontColor($r('sys.color.ohos_id_color_warning'))
         if (this.findBuildingState(building.buildingIndex).rows.length > 0) {
-          Text('刷新失败，以下为此前的查询结果').fontSize(12).fontColor('#64748B')
+          Text('刷新失败，以下为此前的查询结果').fontSize(12).fontColor($r('sys.color.ohos_id_color_text_secondary'))
         }
         Button('重试查询').enabled(!this.findBuildingState(building.buildingIndex).loading)
           .onClick(() => { this.model.load(building, true); })
@@ -388,11 +388,11 @@ export default struct FreeClassroomPage {
         Button({ type: ButtonType.Circle, stateEffect: true }) {
           SymbolGlyph($r('sys.symbol.arrow_up'))
             .fontSize(FREE_CLASSROOM_FAB_ICON_VP)
-            .fontColor(['#1D4ED8'])
+            .fontColor([$r('sys.color.ohos_id_color_text_primary_activated')])
         }
         .width(FREE_CLASSROOM_FAB_SIZE_VP)
         .height(FREE_CLASSROOM_FAB_SIZE_VP)
-        .backgroundColor('#DBEAFE')
+        .backgroundColor($r('app.color.schedule_tint'))
         .onClick(() => {
           this.listScroller.scrollToIndex(0, true);
         })
@@ -401,11 +401,11 @@ export default struct FreeClassroomPage {
       Button({ type: ButtonType.Circle, stateEffect: true }) {
         SymbolGlyph($r('sys.symbol.gearshape'))
           .fontSize(FREE_CLASSROOM_FAB_ICON_VP)
-          .fontColor(['#1D4ED8'])
+          .fontColor([$r('sys.color.ohos_id_color_text_primary_activated')])
       }
       .width(FREE_CLASSROOM_FAB_SIZE_VP)
       .height(FREE_CLASSROOM_FAB_SIZE_VP)
-      .backgroundColor('#DBEAFE')
+      .backgroundColor($r('app.color.schedule_tint'))
       .onClick(() => {
         uiPushUrl(this.getUIContext(), { url: 'pages/settings/FreeClassroomSettingPage' });
       })
@@ -419,7 +419,7 @@ export default struct FreeClassroomPage {
         if (this.errorText.length > 0 && !this.loadingBuildings) {
           ListItem() {
             Column({ space: 8 }) {
-              Text(this.errorText).fontSize(13).fontColor('#B42318')
+              Text(this.errorText).fontSize(13).fontColor($r('sys.color.ohos_id_color_warning'))
               Button('重试获取教学楼').onClick(() => { this.bootstrap(true); })
             }.padding(12).width('100%')
           }
@@ -460,7 +460,7 @@ export default struct FreeClassroomPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor('#F7F7F7')
+      .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
       .onScrollIndex((firstIndex: number) => {
@@ -471,7 +471,8 @@ export default struct FreeClassroomPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F7F7F7')
+    .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+    .id('free-classroom-page')
     .onVisibleAreaChange([0], (_expanding: boolean, ratio: number) => {
       if (ratio <= 0 && this.pageVisible) this.onPageHide();
       else if (ratio > 0 && !this.pageVisible) this.onPageShow();

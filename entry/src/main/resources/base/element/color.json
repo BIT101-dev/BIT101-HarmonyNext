@@ -7,6 +7,46 @@
     {
       "name": "item_title_font",
       "value": "#E6000000"
+    },
+    {
+      "name": "schedule_tint",
+      "value": "#E9F1FF"
+    },
+    {
+      "name": "classroom_free_bg",
+      "value": "#DFF3EA"
+    },
+    {
+      "name": "classroom_free_text",
+      "value": "#064E3B"
+    },
+    {
+      "name": "classroom_busy_bg",
+      "value": "#F7E3E7"
+    },
+    {
+      "name": "classroom_busy_text",
+      "value": "#7F1D1D"
+    },
+    {
+      "name": "ddl_normal",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ddl_urgent",
+      "value": "#FEE2E2"
+    },
+    {
+      "name": "ddl_done",
+      "value": "#E5E7EB"
+    },
+    {
+      "name": "inline_error_bg",
+      "value": "#FFF5F5"
+    },
+    {
+      "name": "schedule_track",
+      "value": "#E5E7EB"
     }
   ]
 }

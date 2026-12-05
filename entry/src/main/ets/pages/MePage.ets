@@ -351,8 +351,8 @@ export default struct MePage {
     // 3. 加载出错
     else if (this.err.length > 0) {
       Column({ space: 12 }) {
-        Text('加载失败').fontColor('#ef4444').fontSize(18)
-        Text(this.err).fontColor('#ef4444').fontSize(12).maxLines(3)
+        Text('加载失败').fontColor($r('sys.color.ohos_id_color_warning')).fontSize(18)
+        Text(this.err).fontColor($r('sys.color.ohos_id_color_warning')).fontSize(12).maxLines(3)
 
         Button('重试')
           .type(ButtonType.Capsule)

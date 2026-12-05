@@ -3,6 +3,50 @@
     {
       "name": "start_window_background",
       "value": "#000000"
+    },
+    {
+      "name": "schedule_tint",
+      "value": "#243446"
+    },
+    {
+      "name": "classroom_free_bg",
+      "value": "#173C30"
+    },
+    {
+      "name": "classroom_free_text",
+      "value": "#A4E7C1"
+    },
+    {
+      "name": "classroom_busy_bg",
+      "value": "#472B33"
+    },
+    {
+      "name": "classroom_busy_text",
+      "value": "#FFBEC9"
+    },
+    {
+      "name": "ddl_normal",
+      "value": "#242428"
+    },
+    {
+      "name": "ddl_urgent",
+      "value": "#512C32"
+    },
+    {
+      "name": "ddl_done",
+      "value": "#35353A"
+    },
+    {
+      "name": "inline_error_bg",
+      "value": "#44292E"
+    },
+    {
+      "name": "item_title_font",
+      "value": "#E6FFFFFF"
+    },
+    {
+      "name": "schedule_track",
+      "value": "#16181C"
     }
   ]
 }

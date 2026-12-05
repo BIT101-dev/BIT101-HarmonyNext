@@ -14,36 +14,22 @@ export struct DdlCard {
 
   private baseFont: number = 12;
 
-  private hexToRgb(hex: string): number[] {
-    const normalized = hex.replace('#', '');
-    const r = parseInt(normalized.substring(0, 2), 16);
-    const g = parseInt(normalized.substring(2, 4), 16);
-    const b = parseInt(normalized.substring(4, 6), 16);
-    return [r, g, b];
-  }
-
-  private componentToHex(value: number): string {
-    const clamped = Math.max(0, Math.min(255, Math.round(value)));
-    return clamped.toString(16).padStart(2, '0').toUpperCase();
-  }
-
-  private mixColor(normalColor: string, urgentColor: string, ratio: number): string {
-    const normal = this.hexToRgb(normalColor);
-    const urgent = this.hexToRgb(urgentColor);
-    const r = normal[0] * ratio + urgent[0] * (1 - ratio);
-    const g = normal[1] * ratio + urgent[1] * (1 - ratio);
-    const b = normal[2] * ratio + urgent[2] * (1 - ratio);
-    return '#' + this.componentToHex(r) + this.componentToHex(g) + this.componentToHex(b);
-  }
-
-  private cardColor(): string {
-    if (this.event.done) {
-      return '#E5E7EB';
-    }
+  private urgencyOpacity(): number {
     const deadline = this.event.endTime > 0 ? this.event.endTime : this.event.startTime;
     const now = this.nowMs > 0 ? this.nowMs : Date.now();
-    const ratio = computeDdlRemainRatio(deadline, now, this.warningDays);
-    return this.mixColor('#FFFFFF', '#FEE2E2', ratio);
+    return 1 - computeDdlRemainRatio(deadline, now, this.warningDays);
+  }
+
+  @Builder
+  private CardBackground() {
+    Stack() {
+      Row() {}.width('100%').height('100%')
+        .backgroundColor(this.event.done ? $r('app.color.ddl_done') : $r('app.color.ddl_normal'))
+      if (!this.event.done) {
+        Row() {}.width('100%').height('100%')
+          .backgroundColor($r('app.color.ddl_urgent')).opacity(this.urgencyOpacity())
+      }
+    }.width('100%').height('100%').borderRadius(8).clip(true)
   }
 
   private lines(): DdlCardTextLines {
@@ -65,11 +51,12 @@ export struct DdlCard {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
           .textAlign(TextAlign.Start)
+          .fontColor($r('sys.color.ohos_id_color_text_primary'))
 
         if (this.lines().body.length > 0) {
           Text(this.lines().body)
             .fontSize(this.baseFont)
-            .fontColor('#6B7280')
+            .fontColor($r('sys.color.ohos_id_color_text_secondary'))
             .margin({ top: 2 })
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -79,7 +66,7 @@ export struct DdlCard {
 
         Text(this.lines().remain)
           .fontSize(this.baseFont)
-          .fontColor('#9CA3AF')
+          .fontColor($r('sys.color.ohos_id_color_text_secondary'))
           .margin({ top: 5 })
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -101,7 +88,7 @@ export struct DdlCard {
       left: this.layoutSpec().contentStartPaddingVp,
       right: this.layoutSpec().contentEndPaddingVp,
     })
-    .backgroundColor(this.cardColor())
+    .background(this.CardBackground)
     .borderRadius(8)
     .onClick(() => this.onTap())
   }
