@@ -1,4 +1,4 @@
-import { FormExtensionAbility, formBindingData, formInfo } from '@kit.FormKit';
+import { FormExtensionAbility, formBindingData, formInfo, formProvider } from '@kit.FormKit';
 import { Want } from '@kit.AbilityKit';
 import { Logger } from '../utils/Logger';
 import { publishScheduleWidgets, registerScheduleWidget } from '../services/schoolSchedule/ScheduleWidgetPublisher';
@@ -13,7 +13,6 @@ export default class EntryFormAbility extends FormExtensionAbility {
     const payload = buildScheduleWidgetPayload([], null, [], new Date());
     const formId = String(want.parameters?.[formInfo.FormParam.IDENTITY_KEY] || '');
     if (formId) {
-      registerScheduleWidget(this.context.filesDir, formId);
       this.onUpdateForm(formId);
     }
     this.logger.info('[FORM] added, cards=', payload.deck.cards.length, 'focus=', payload.deck.focusIndex);
@@ -27,6 +26,8 @@ export default class EntryFormAbility extends FormExtensionAbility {
       await publishScheduleWidgets(this.context.filesDir, undefined, formId);
     } catch (error) {
       this.logger.error('[FORM] update failed:', error);
+      try { await formProvider.setFormNextRefreshTime(formId, 5); }
+      catch (_) { /* The system periodic schedule remains available. */ }
     }
   }
 
@@ -39,6 +40,7 @@ export default class EntryFormAbility extends FormExtensionAbility {
   }
 
   onRemoveForm(formId: string): void {
-    registerScheduleWidget(this.context.filesDir, formId, true);
+    try { registerScheduleWidget(this.context.filesDir, formId, true); }
+    catch (error) { this.logger.warn('[FORM] removal registration deferred', error); }
   }
 }

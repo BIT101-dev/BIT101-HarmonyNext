@@ -1,4 +1,5 @@
 import scheduleSnapshotDeviceTest from './ScheduleSnapshot.test';
+import scheduleWidgetDeliveryTest from '../../../test/ScheduleWidgetDelivery.test';
 import teachingCenterCookiesDeviceTest from './TeachingCenterCookies.test';
 import teachingCenterPoolTest from '../../../test/TeachingCenterPool.test';
 import freeClassroomFlowTest from '../../../test/FreeClassroomFlow.test';
@@ -31,6 +32,7 @@ import schoolSmsProtocolTest from '../../../test/SchoolSmsProtocol.test';
 import systemCalendarModelsTest from '../../../test/SystemCalendarModels.test';
 
 export default function testsuite() {
+  scheduleWidgetDeliveryTest();
   teachingCenterCookiesDeviceTest();
   teachingCenterPoolTest();
   freeClassroomFlowTest();

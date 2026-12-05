@@ -40,7 +40,7 @@ import {
   buildWeekScheduleDisplayItems,
   computeWeekNumber,
 } from '../services/schoolSchedule/CourseScheduleRepository'
-import { ScheduleLocalStore, upsertCustomSchedule, deleteCustomSchedule } from '../services/schoolSchedule/ScheduleLocalStore'
+import { ScheduleLocalStore, ScheduleCacheInfo, upsertCustomSchedule, deleteCustomSchedule } from '../services/schoolSchedule/ScheduleLocalStore'
 import type {
   CourseScheduleItem,
   CustomScheduleItem,
@@ -88,6 +88,7 @@ export default struct SchedulePage {
   @State loading: boolean = true
   @State err: string = ''
   @State syncStatus: string = ''
+  @State widgetSyncWarning: boolean = false
   @State examSyncWarning: boolean = false
   private loadRevision: number = 0
   @State hasWebvpn: boolean = false
@@ -157,6 +158,7 @@ export default struct SchedulePage {
       this.dlgRaw = null;
       this.syncStatus = '';
       this.examSyncWarning = false;
+      this.widgetSyncWarning = false;
     });
     this.logger.info('aboutToAppear: Fired. Initializing.');
     this.initWeek()
@@ -195,15 +197,19 @@ export default struct SchedulePage {
     const owner = await authenticationSession.serialize(async () => this.store.getUsername());
     if (revision !== this.loadRevision || authRevision !== authenticationSession.current()) return;
     this.scheduleOwner = owner;
-    const cachedInfo = localScheduleStore.loadScheduleInfo(owner);
+    let cachedInfo: ScheduleCacheInfo | null = null;
+    try { cachedInfo = localScheduleStore.loadScheduleInfo(owner); }
+    catch (error) { if (!forceRefresh) throw error as Error; }
     let term = cachedInfo?.term || '';
     let firstDay = cachedInfo?.firstDayISO || '';
-    const hasCache = term.length > 0 && firstDay.length > 0 && localScheduleStore.hasCachedCourses(term, owner);
+    const hasCache = cachedInfo !== null && term.length > 0 && firstDay.length > 0 && localScheduleStore.hasCachedCourses(term, owner);
     // Local identity check precedes rendering; tab/week switches never authenticate.
-    this.renderSchedule(localScheduleStore, term, firstDay);
+    try { this.renderSchedule(localScheduleStore, term, firstDay); }
+    catch (error) { if (!forceRefresh) throw error as Error; }
     if (!owner) { this.loading = false; return; }
     if (hasCache) {
       this.loading = false;
+      if (localScheduleStore.usedRecoveryBackup()) this.syncStatus = '课表已从上次备份恢复，建议重新同步';
       this.logger.info('schedule cache hit term=', term);
       if (!forceRefresh) return;
     }
@@ -217,7 +223,8 @@ export default struct SchedulePage {
       term = result.term;
       firstDay = result.firstDay;
       this.examSyncWarning = result.examWarning.length > 0;
-      this.syncStatus = result.examWarning;
+      this.widgetSyncWarning = result.widgetWarning.length > 0;
+      this.syncStatus = [result.examWarning, result.widgetWarning].filter(value => !!value).join('；');
       this.renderSchedule(localScheduleStore, term, firstDay);
       this.loading = false;
     } catch (e) {
@@ -923,11 +930,24 @@ export default struct SchedulePage {
       const result = await createScheduleSync(this.getFilesDir()).refresh('exams', this.currentTermSetting,
         (step: string) => { this.syncStatus = step; }, () => revision === this.loadRevision);
       this.examSyncWarning = false;
-      this.syncStatus = '';
+      this.widgetSyncWarning = !!result.widgetWarning;
+      this.syncStatus = result.widgetWarning;
       this.renderSchedule(new ScheduleLocalStore({ filesDir: this.getFilesDir() }), result.term, result.firstDay);
     } catch (error) {
       if (!(error instanceof AuthFlowError)) this.syncStatus = error instanceof Error ? error.message : '考试同步失败';
     } finally { this.scheduleLoadInFlight = false; }
+  }
+
+  private async retryWidgets(): Promise<void> {
+    const revision = this.loadRevision;
+    try {
+      await publishScheduleWidgets(this.getFilesDir());
+      if (revision !== this.loadRevision) return;
+      this.widgetSyncWarning = false;
+      this.syncStatus = this.examSyncWarning ? '考试同步失败，请重试考试' : '';
+    } catch (error) {
+      if (revision === this.loadRevision) this.syncStatus = error instanceof Error ? error.message : '卡片刷新失败';
+    }
   }
 
   private async refreshWeek(): Promise<void> {
@@ -957,9 +977,10 @@ export default struct SchedulePage {
 
           if (this.syncStatus.length > 0) {
             Text(this.syncStatus).fontSize(12).maxLines(4)
-            Button(this.examSyncWarning ? '重试考试' : '重试同步')
+            Button(this.examSyncWarning ? '重试考试' : (this.widgetSyncWarning ? '重试卡片' : '重试同步'))
               .onClick(() => {
                 if (this.examSyncWarning) this.retryExams();
+                else if (this.widgetSyncWarning) this.retryWidgets();
                 else this.loadLocalFirst(true);
               })
           }

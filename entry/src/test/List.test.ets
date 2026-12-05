@@ -1,4 +1,5 @@
 import scheduleSyncTest from './ScheduleSync.test';
+import scheduleWidgetDeliveryTest from './ScheduleWidgetDelivery.test';
 import teachingCenterPoolTest from './TeachingCenterPool.test';
 import freeClassroomFlowTest from './FreeClassroomFlow.test';
 import freeClassroomProtocolTest from './FreeClassroomProtocol.test';
@@ -51,6 +52,7 @@ import themeSettingsTest from './ThemeSettings.test';
 import followListTest from './FollowList.test';
 
 export default function testsuite() {
+  scheduleWidgetDeliveryTest();
   teachingCenterPoolTest();
   freeClassroomFlowTest();
   freeClassroomProtocolTest();

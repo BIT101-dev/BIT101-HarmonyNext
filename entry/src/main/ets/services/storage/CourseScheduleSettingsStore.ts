@@ -5,6 +5,7 @@ import { PeriodTimesStore } from '../jw/periodTimesStore';
 import { ScheduleLocalStore } from '../schoolSchedule/ScheduleLocalStore';
 import { TokenStore } from './tokenStore';
 import { authenticationSession } from '../auth/AuthenticationSession';
+import { readScheduleIdentity } from '../schoolSchedule/ScheduleAccess';
 import {
   DEFAULT_SCHEDULE_DISPLAY_SETTINGS,
   normalizeScheduleDisplaySettings,
@@ -151,12 +152,16 @@ export class CourseScheduleSettingsStore {
       authenticationSession.assertCurrent(revision);
       if (!owner) throw new Error('请先连接校园账号');
       const store = new ScheduleLocalStore({ filesDir });
-      const snapshot = store.loadOwnedSnapshot(owner);
-      snapshot.owner = owner;
-      snapshot.info = { term, firstDayISO };
-      store.saveSnapshot(snapshot);
-      AppStorage.setOrCreate(COURSE_SCHEDULE_APP_CURRENT_TERM, term);
-      AppStorage.setOrCreate(COURSE_SCHEDULE_APP_FIRST_DAY_ISO, firstDayISO);
+      await store.withAccess(async () => {
+        authenticationSession.assertCurrent(revision);
+        if (readScheduleIdentity(filesDir)?.owner !== owner) throw new Error('校园账号已改变，请重新设置');
+        const snapshot = store.loadOwnedSnapshot(owner);
+        snapshot.owner = owner;
+        snapshot.info = { term, firstDayISO };
+        store.saveSnapshot(snapshot);
+        AppStorage.setOrCreate(COURSE_SCHEDULE_APP_CURRENT_TERM, term);
+        AppStorage.setOrCreate(COURSE_SCHEDULE_APP_FIRST_DAY_ISO, firstDayISO);
+      });
     });
   }
 

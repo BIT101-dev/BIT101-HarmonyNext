@@ -1,7 +1,7 @@
 import { AuthenticationSession, authenticationSession } from '../auth/AuthenticationSession';
 import { AuthFlowError } from '../auth/AuthFailure';
 import type { CourseScheduleItem, ExamScheduleItem } from './ScheduleModels';
-import type { ScheduleSnapshot } from './ScheduleLocalStore';
+import { ScheduleSnapshot, ScheduleSnapshotCorruptError } from './ScheduleLocalStore';
 import { enrichExamNamesWithCourses } from './CourseScheduleRepository';
 
 export interface ScheduleSyncStore {
@@ -21,6 +21,7 @@ export interface ScheduleSyncDeps {
   publish(assertActive: () => Promise<void>): Promise<void>;
   applyTerm(term: string, firstDay: string): void;
   session?: AuthenticationSession;
+  withAccess?: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 export interface ScheduleSyncResult {
   term: string;
@@ -28,6 +29,7 @@ export interface ScheduleSyncResult {
   courseCount: number;
   examCount: number;
   examWarning: string;
+  widgetWarning: string;
 }
 export type ScheduleSyncKind = 'all' | 'courses' | 'exams' | 'calendar';
 
@@ -99,9 +101,14 @@ export class ScheduleSync {
         await assertActive();
       }
       nextStep('保存课表');
-      const result = await this.session.commit(revision, async (): Promise<ScheduleSyncResult> => {
+      const commit = async (): Promise<ScheduleSyncResult> => {
         await assertActive();
-        const old = this.deps.store.loadSnapshot();
+        let old: ScheduleSnapshot;
+        try { old = this.deps.store.loadSnapshot(); }
+        catch (error) {
+          if (!(error instanceof ScheduleSnapshotCorruptError) || kind !== 'all' || exams === null) throw error;
+          old = { schema: 1, owner: '', info: null, courses: [], exams: [] };
+        }
         // Unowned legacy data is not assigned to a newly authenticated account.
         const sameOwner = old.owner === owner;
         const nextCourses = courses ?? (sameOwner ? old.courses : []);
@@ -117,11 +124,18 @@ export class ScheduleSync {
         this.deps.store.saveSnapshot(snapshot);
         this.deps.applyTerm(term, firstDay);
         await assertActive();
-        await this.deps.publish(assertActive);
+        let widgetWarning = '';
+        try { await this.deps.publish(assertActive); }
+        catch (error) {
+          await assertActive();
+          widgetWarning = '课表已保存，桌面卡片更新失败，请重试卡片';
+        }
         await assertActive();
-        return { term, firstDay, courseCount: nextCourses.length, examCount: nextExams.length, examWarning };
-      });
-      nextStep(examWarning || '同步完成');
+        return { term, firstDay, courseCount: nextCourses.length, examCount: nextExams.length, examWarning, widgetWarning };
+      };
+      const result = await this.session.commit(revision, async () =>
+        this.deps.withAccess ? this.deps.withAccess(commit) : commit());
+      nextStep([result.examWarning, result.widgetWarning].filter(value => !!value).join('；') || '同步完成');
       return result;
     } catch (error) {
       if (error instanceof AuthFlowError) throw error;

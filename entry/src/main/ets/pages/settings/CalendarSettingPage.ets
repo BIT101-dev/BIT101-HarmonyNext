@@ -376,9 +376,9 @@ struct CalendarSettingPage {
     uiShowToast(this.getUIContext(), { message: "正在获取课表..." });
     try {
       const revision = this.pageRevision;
-      await createScheduleSync(filesDir).refresh('courses', this.currentTerm,
+      const result = await createScheduleSync(filesDir).refresh('courses', this.currentTerm,
         () => {}, () => revision === this.pageRevision);
-      uiShowToast(this.getUIContext(), { message: '获取成功' });
+      uiShowToast(this.getUIContext(), { message: result.widgetWarning || '获取成功' });
     } catch (error) {
       if (error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
       uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '课表同步失败' });
@@ -404,7 +404,7 @@ struct CalendarSettingPage {
       const revision = this.pageRevision;
       const result = await createScheduleSync(filesDir).refresh('exams', this.currentTerm,
         () => {}, () => revision === this.pageRevision);
-      uiShowToast(this.getUIContext(), { message: `获取成功，共 ${result.examCount} 条` });
+      uiShowToast(this.getUIContext(), { message: result.widgetWarning || `获取成功，共 ${result.examCount} 条` });
     } catch (error) {
       if (error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
       uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '考试同步失败' });
@@ -569,7 +569,7 @@ struct CalendarSettingPage {
         () => {}, () => revision === this.pageRevision);
       this.currentTerm = result.term;
       this.firstDay = result.firstDay;
-      if (!silent) uiShowToast(this.getUIContext(), { message: '学期和首日已更新' });
+      if (!silent) uiShowToast(this.getUIContext(), { message: result.widgetWarning || '学期和首日已更新' });
     } catch (error) {
       if (error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
       uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '校历更新失败' });

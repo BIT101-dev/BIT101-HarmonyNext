@@ -8,6 +8,7 @@ import type { CourseScheduleItem, ExamScheduleItem } from './ScheduleModels';
 import { ScheduleLocalStore } from './ScheduleLocalStore';
 import { ScheduleSync, ScheduleSyncSource } from './ScheduleSync';
 import { publishScheduleWidgets } from './ScheduleWidgetPublisher';
+import { readScheduleIdentity } from './ScheduleAccess';
 
 class SchoolScheduleSource implements ScheduleSyncSource {
   private terms: CourseTermRepository;
@@ -26,6 +27,8 @@ class SchoolScheduleSource implements ScheduleSyncSource {
 
 export function createScheduleSync(filesDir: string): ScheduleSync {
   const identity = new TokenStore();
+  const store = new ScheduleLocalStore({ filesDir });
+  const requestedIdentity = readScheduleIdentity(filesDir);
   return new ScheduleSync({
     username: async () => identity.getUsername(),
     source: async () => {
@@ -33,11 +36,17 @@ export function createScheduleSync(filesDir: string): ScheduleSync {
       const mode: SchoolLoginMode = stored === 'inner' || stored === 'webvpn' ? stored : await detectSchoolLoginMode();
       return new SchoolScheduleSource(mode);
     },
-    store: new ScheduleLocalStore({ filesDir }),
+    store,
+    withAccess: async operation => store.withAccess(async () => {
+      const persisted = readScheduleIdentity(filesDir);
+      if (!persisted || persisted.epoch !== requestedIdentity?.epoch ||
+        persisted.owner !== await identity.getUsername()) throw new Error('课表账号已改变，请重试');
+      return operation();
+    }),
     applyTerm: (term, firstDay) => {
       AppStorage.setOrCreate('course_schedule_current_term', term);
       AppStorage.setOrCreate('course_schedule_first_day_iso', firstDay);
     },
-    publish: async assertActive => { await publishScheduleWidgets(filesDir, assertActive); },
+    publish: async assertActive => { await publishScheduleWidgets(filesDir, assertActive, undefined, true); },
   });
 }

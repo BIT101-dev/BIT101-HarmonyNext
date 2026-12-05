@@ -1,5 +1,4 @@
 import fs from '@ohos.file.fs';
-import util from '@ohos.util';
 import { Logger } from '../../utils/Logger';
 import type {
   CourseScheduleItem,
@@ -7,6 +6,7 @@ import type {
   ExamScheduleItem,
 } from './ScheduleModels';
 import { normalizeSchoolTermCode } from './termUtils';
+import { acquireScheduleLease, replaceScheduleText, withScheduleLease } from './ScheduleAccess';
 
 export interface ScheduleFilesCtx {
   filesDir: string;
@@ -25,14 +25,7 @@ class LocalScheduleFiles implements ScheduleFileAccess {
   mkdir(path: string): void { fs.mkdirSync(path); }
   read(path: string): string { return fs.readTextSync(path); }
   replace(path: string, text: string): void {
-    const temporary = path + '.tmp';
-    const bytes = new util.TextEncoder().encodeInto(text);
-    const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.READ_WRITE);
-    try {
-      if (fs.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('课表写入不完整');
-      fs.fsyncSync(file.fd);
-    } finally { fs.closeSync(file); }
-    fs.renameSync(temporary, path);
+    replaceScheduleText(path, text);
   }
 }
 
@@ -42,10 +35,16 @@ const EXAMS_FILE = 'exams.json';
 const CUSTOM_FILE = 'custom_schedules.json';
 const SCHEDULE_INFO_FILE = 'schedule_info.json';
 const SNAPSHOT_FILE = 'snapshot-v1.json';
+const BACKUP_FILE = 'snapshot-v1.backup.json';
+
+export class ScheduleSnapshotCorruptError extends Error {
+  constructor() { super('课表快照损坏，请重新同步'); this.name = 'ScheduleSnapshotCorruptError'; }
+}
 
 export interface ScheduleSnapshot {
   schema: number;
   owner: string;
+  generation?: string;
   coursesTerm?: string;
   info: ScheduleCacheInfo | null;
   courses: CourseScheduleItem[];
@@ -103,7 +102,10 @@ function isValidClock(value: string): boolean {
 }
 
 function isValidDateISO(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const date = new Date(value + 'T00:00:00');
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date.getTime()) &&
+    date.getFullYear() === Number(value.slice(0, 4)) && date.getMonth() + 1 === Number(value.slice(5, 7)) &&
+    date.getDate() === Number(value.slice(8, 10));
 }
 
 function clockMinutes(value: string): number {
@@ -283,8 +285,15 @@ export class ScheduleLocalStore {
   private logger = new Logger('ScheduleLocalStore');
   private readonly rootDir: string;
   private readonly files: ScheduleFileAccess;
+  private readonly filesDir: string;
+  private readonly useFileLock: boolean;
+  private accessDepth: number = 0;
+  private recovered: boolean = false;
+
+  usedRecoveryBackup(): boolean { return this.recovered; }
 
   constructor(ctx: ScheduleFilesCtx) {
+    this.filesDir = ctx.filesDir; this.useFileLock = !ctx.files;
     this.files = ctx.files ?? new LocalScheduleFiles();
     const base = ctx.filesDir.endsWith('/') ? ctx.filesDir.slice(0, ctx.filesDir.length - 1) : ctx.filesDir;
     const bit101Dir = this.join(base, 'bit101');
@@ -338,23 +347,77 @@ export class ScheduleLocalStore {
     }
   }
 
+  private parseSnapshot(text: string): ScheduleSnapshot {
+    let snapshot: ScheduleSnapshot;
+    try { snapshot = JSON.parse(text) as ScheduleSnapshot; } catch (_) { throw new ScheduleSnapshotCorruptError(); }
+    if (!snapshot || snapshot.schema !== 1 || typeof snapshot.owner !== 'string' ||
+      !Array.isArray(snapshot.courses) || !Array.isArray(snapshot.exams) ||
+      (snapshot.info !== null && !parseScheduleCacheInfo(JSON.stringify(snapshot.info))) ||
+      (snapshot.coursesTerm !== undefined && !/^[0-9]{4}-[0-9]{4}-[12]$/.test(snapshot.coursesTerm)) ||
+      (snapshot.generation !== undefined && typeof snapshot.generation !== 'string') ||
+      parseCourseScheduleItemsJson(JSON.stringify(snapshot.courses)).length !== snapshot.courses.length ||
+      parseExamScheduleItemsJson(JSON.stringify(snapshot.exams)).length !== snapshot.exams.length) {
+      throw new ScheduleSnapshotCorruptError();
+    }
+    if (snapshot.courses.some(item => !Number.isInteger(item.weekday) || !Number.isInteger(item.startSection) ||
+      !Number.isInteger(item.endSection) || !Number.isFinite(item.credit) || !Number.isFinite(item.hour))) {
+      throw new ScheduleSnapshotCorruptError();
+    }
+    return snapshot;
+  }
+
   loadSnapshot(): ScheduleSnapshot {
+    this.recovered = false;
     if (this.exists(this.path(SNAPSHOT_FILE))) {
-      const snapshot = JSON.parse(this.readText(this.path(SNAPSHOT_FILE))) as ScheduleSnapshot;
-      if (snapshot.schema !== 1 || typeof snapshot.owner !== 'string' ||
-        !Array.isArray(snapshot.courses) || !Array.isArray(snapshot.exams) ||
-        (snapshot.info !== null && !parseScheduleCacheInfo(JSON.stringify(snapshot.info)))) {
-        throw new Error('课表快照损坏，请重新同步');
+      const text = this.readText(this.path(SNAPSHOT_FILE));
+      try { return this.parseSnapshot(text); }
+      catch (error) {
+        if (!(error instanceof ScheduleSnapshotCorruptError) || !this.exists(this.path(BACKUP_FILE))) throw error;
+        // Backup is a whole previously committed snapshot, never an uncommitted temporary file.
+        const backup = this.parseSnapshot(this.readText(this.path(BACKUP_FILE)));
+        this.recovered = true;
+        return backup;
       }
-      return snapshot;
     }
     return { schema: 1, owner: '', info: parseScheduleCacheInfo(this.readText(this.path(SCHEDULE_INFO_FILE))),
       courses: parseCourseScheduleItemsJson(this.readText(this.path(COURSES_FILE))),
       exams: parseExamScheduleItemsJson(this.readText(this.path(EXAMS_FILE))) };
   }
 
+  private access(operation: () => void): void {
+    if (!this.useFileLock || this.accessDepth > 0) { operation(); return; }
+    const lease = acquireScheduleLease(this.filesDir);
+    try { this.accessDepth++; operation(); } finally { this.accessDepth--; lease.close(); }
+  }
+
+  async withAccess<T>(operation: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      this.accessDepth++;
+      try { return await operation(); } finally { this.accessDepth--; }
+    };
+    return this.useFileLock ? withScheduleLease(this.filesDir, run) : run();
+  }
+
+  snapshotStamp(): string {
+    return JSON.stringify([this.exists(this.path(SNAPSHOT_FILE)) ? this.readText(this.path(SNAPSHOT_FILE)) : '',
+      this.exists(this.path(BACKUP_FILE)) ? this.readText(this.path(BACKUP_FILE)) : '']);
+  }
+
   saveSnapshot(snapshot: ScheduleSnapshot): void {
-    this.writeJson(this.path(SNAPSHOT_FILE), snapshot);
+    this.parseSnapshot(JSON.stringify(snapshot));
+    this.access(() => {
+      // Read/IO errors propagate. Only a corrupt record can be replaced by a complete newly fetched snapshot.
+      if (this.exists(this.path(SNAPSHOT_FILE))) {
+        const text = this.readText(this.path(SNAPSHOT_FILE));
+        try {
+          const previous = this.parseSnapshot(text);
+          this.writeJson(this.path(BACKUP_FILE), previous);
+        } catch (error) { if (!(error instanceof ScheduleSnapshotCorruptError)) throw error; }
+      }
+      const next = JSON.parse(JSON.stringify(snapshot)) as ScheduleSnapshot;
+      next.generation = String(Date.now()) + '-' + String(Math.random());
+      this.writeJson(this.path(SNAPSHOT_FILE), next);
+    });
   }
 
   loadOwnedSnapshot(owner: string | null): ScheduleSnapshot {
@@ -367,7 +430,11 @@ export class ScheduleLocalStore {
 
   clearSchoolSnapshot(): void {
     // A committed empty snapshot also prevents fallback to the unowned legacy files.
-    this.saveSnapshot({ schema: 1, owner: '', info: null, courses: [], exams: [] });
+    this.access(() => {
+      const empty: ScheduleSnapshot = { schema: 1, owner: '', info: null, courses: [], exams: [] };
+      this.writeJson(this.path(BACKUP_FILE), empty);
+      this.writeJson(this.path(SNAPSHOT_FILE), empty);
+    });
   }
 
   loadCourses(owner: string | null = null): CourseScheduleItem[] {

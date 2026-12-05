@@ -10,6 +10,7 @@ import { drainAuthenticationRefresh } from '../../core/network/AuthRetryHook';
 import { guardAsyncStorage } from './storageGuard';
 import { CommunityRetryState, emptyCommunityRetryState, parseCommunityRetryState } from '../auth/CommunitySessionPolicy';
 import { Logger } from '../../utils/Logger';
+import { withScheduleLease, writeScheduleIdentity, readScheduleIdentity } from '../schoolSchedule/ScheduleAccess';
 
 const PREF_FILE = 'bit101_prefs';
 
@@ -78,6 +79,26 @@ export class TokenStore {
     );
   }
 
+  private async withSchoolIdentity<T>(owner: string | null, operation: () => Promise<T>): Promise<T> {
+    const filesDir = String(this.getAbilityContextOrThrow().filesDir ?? '');
+    if (!filesDir) return operation();
+    return withScheduleLease(filesDir, async () => {
+      // Revoke cards first; a failed preference write cannot leave an old identity active.
+      writeScheduleIdentity(filesDir, null);
+      const result = await operation();
+      writeScheduleIdentity(filesDir, owner);
+      return result;
+    });
+  }
+
+  async initializeScheduleIdentity(): Promise<void> {
+    const filesDir = String(this.getAbilityContextOrThrow().filesDir ?? '');
+    if (!filesDir) return;
+    await withScheduleLease(filesDir, async () => {
+      if (!readScheduleIdentity(filesDir)) writeScheduleIdentity(filesDir, await this.getUsername());
+    });
+  }
+
   // ---------- Access Token ----------
   async saveToken(token: string) {
     const pref = await this.getPref();
@@ -120,10 +141,10 @@ export class TokenStore {
     const pref = await this.getPref();
     const previous = await pref.get(KEY_USERNAME, null);
     authenticationSession.changed('school');
-    await guardAsyncStorage('TokenStore.saveUsername', async () => {
+    await this.withSchoolIdentity(username.trim(), async () => guardAsyncStorage('TokenStore.saveUsername', async () => {
       await pref.put(KEY_USERNAME, username.trim());
       await pref.flush();
-    });
+    }));
     if (previous !== username.trim()) authenticationSession.identityChanged();
   }
 
@@ -185,7 +206,7 @@ export class TokenStore {
     const pref = await this.getPref();
     const previous = await pref.get(KEY_USERNAME, null);
     authenticationSession.changed('school');
-    await guardAsyncStorage('TokenStore.replaceSchoolSession', async () => {
+    await this.withSchoolIdentity(username, async () => guardAsyncStorage('TokenStore.replaceSchoolSession', async () => {
       const values: Array<[string, string | null]> = [
         [KEY_USERNAME, username], [KEY_WEBVPN_COOKIE, webvpnCookie], [KEY_SCHOOL_MODE, mode],
       ];
@@ -195,7 +216,7 @@ export class TokenStore {
       }
       await pref.put(KEY_SCHOOL_IDENTITY, identityVerified && !!username);
       await pref.flush();
-    });
+    }));
     if (previous !== username) authenticationSession.identityChanged();
   }
 
@@ -228,7 +249,7 @@ export class TokenStore {
     const pref = await this.getPref();
     authenticationSession.changed('community');
     authenticationSession.changed('school');
-    await guardAsyncStorage('TokenStore.replaceLoginSession', async () => {
+    await this.withSchoolIdentity(state.username, async () => guardAsyncStorage('TokenStore.replaceLoginSession', async () => {
       const userInfo: string | null = state.userInfo === null ? null : JSON.stringify(state.userInfo);
       const values: Array<[string, string | null]> = [
         [KEY_TOKEN, state.accessToken],
@@ -245,7 +266,7 @@ export class TokenStore {
         }
       }
       await pref.flush();
-    });
+    }));
     notifyCommunitySessionChanged();
   }
 
@@ -344,7 +365,7 @@ export class TokenStore {
     const pref = await this.getPref();
     authenticationSession.changed('community');
     authenticationSession.changed('school');
-    await guardAsyncStorage('TokenStore.clear', async () => {
+    await this.withSchoolIdentity(null, async () => guardAsyncStorage('TokenStore.clear', async () => {
       await pref.delete(KEY_TOKEN);
       await pref.delete(KEY_USER);
       await pref.delete(KEY_USERNAME);
@@ -355,7 +376,7 @@ export class TokenStore {
       await pref.delete(KEY_SCHOOL_MODE);
       await pref.delete(KEY_SCHOOL_IDENTITY);
       await pref.flush();
-    });
+    }));
     notifyCommunitySessionChanged();
     authenticationSession.identityChanged();
     try { await clearSavedCredentials(); }

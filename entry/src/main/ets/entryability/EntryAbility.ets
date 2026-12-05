@@ -7,7 +7,7 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.Ab
 import { window } from '@kit.ArkUI';
 import { Logger } from '../utils/Logger';
 
-import { initTokenStore } from '../services/storage/tokenStore'
+import { initTokenStore, TokenStore } from '../services/storage/tokenStore'
 import { initLexueCookieStore } from '../services/storage/LexueCookieStore';
 import { initSchoolCookieStore } from '../services/storage/SchoolCookieStore';
 import { initLexueCalendarStore } from '../services/storage/LexueCalendarStore';
@@ -55,6 +55,9 @@ export default class EntryAbility extends UIAbility {
     this.handleScheduleWant(want);
 
     initTokenStore(this.context);
+    new TokenStore().initializeScheduleIdentity().catch((error: Error) => {
+      this.logger.warn('Schedule card identity initialization deferred', error);
+    });
     initializeCredentialStore(this.context);
     initializeAutomaticLogin(this.context);
     initLexueCookieStore(this.context);
@@ -192,7 +195,9 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     setAutomaticLoginForeground(true);
     this.logger.info('Ability onForeground');
-    publishScheduleWidgets(this.context.filesDir);
+    publishScheduleWidgets(this.context.filesDir).catch((error: Error) => {
+      this.logger.warn('Schedule widgets will retry on next foreground', error);
+    });
   }
 
   onBackground(): void {

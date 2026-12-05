@@ -255,7 +255,10 @@ export class LoginHealthService {
       });
     } finally { authenticationSession.endLogout(); }
     const filesDir = AppStorage.get<string>('filesDir');
-    if (filesDir) await publishScheduleWidgets(filesDir);
+    if (filesDir) {
+      try { await publishScheduleWidgets(filesDir); }
+      catch (error) { this.logger.warn('Logged out; empty widget update deferred', error); }
+    }
   }
 
   private async clearExplicitlyInvalidDomains(summary: LoginHealthSummary, communityVersion: number, schoolVersion: number): Promise<void> {

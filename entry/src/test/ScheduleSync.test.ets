@@ -69,6 +69,7 @@ class Fixture implements ScheduleSyncDeps {
   day: string = DAY;
   publishHold: Promise<void> | null = null;
   publishStarted: () => void = () => {};
+  publishFail: boolean = false;
   constructor() {
     this.store.saveSnapshot({ schema: 1, owner: 'owner', coursesTerm: TERM, info: { term: TERM, firstDayISO: DAY },
       courses: [course('old')], exams: [exam('old')] });
@@ -80,6 +81,7 @@ class Fixture implements ScheduleSyncDeps {
     this.publishStarted();
     if (this.publishHold) await this.publishHold;
     await active(); this.published++;
+    if (this.publishFail) throw new Error('fixture FormKit unavailable');
   }
   sync(): ScheduleSync { return new ScheduleSync(this); }
 }
@@ -90,6 +92,80 @@ async function failure(run: () => Promise<Object>): Promise<string> {
 }
 export default function scheduleSyncTest() {
   describe('Shared school schedule staging and snapshot commit', () => {
+    it('keeps a committed complete snapshot when widget delivery fails and returns a retryable warning', 0, async () => {
+      const f = new Fixture(); f.publishFail = true;
+      const result = await f.sync().refresh();
+      expect(result.widgetWarning).assertContain('课表已保存');
+      expect(f.store.loadCourses('owner')[0].id).assertEqual('new');
+      expect(f.store.loadExams('owner')[0].id).assertEqual('new');
+      expect(f.store.loadScheduleInfo('owner')?.firstDayISO).assertEqual(DAY);
+      expect(f.applied).assertEqual(1);
+    });
+    it('preserves exam and widget warnings independently instead of claiming complete success', 0, async () => {
+      const f = new Fixture(); f.net.fail = 'exams'; f.publishFail = true;
+      const result = await f.sync().refresh();
+      expect(result.examWarning.length > 0).assertTrue(); expect(result.widgetWarning.length > 0).assertTrue();
+      expect(f.store.loadExams('owner')[0].id).assertEqual('old');
+    });
+    it('reopens the previously committed whole backup when the formal snapshot is corrupt', 0, async () => {
+      const f = new Fixture(); await f.sync().refresh();
+      f.files.values.set('/fixture/bit101/school_schedule/snapshot-v1.json', '{broken');
+      const reopened = new ScheduleLocalStore({ filesDir: '/fixture', files: f.files });
+      expect(reopened.loadCourses('owner')[0].id).assertEqual('old');
+      expect(reopened.loadExams('owner')[0].id).assertEqual('old');
+      expect(reopened.loadScheduleInfo('owner')?.firstDayISO).assertEqual(DAY);
+      expect(reopened.loadCourses('other').length).assertEqual(0);
+    });
+    it('rejects malformed individual records instead of showing corrupt courses from a structurally valid snapshot', 0, () => {
+      const f = new Fixture();
+      const raw = f.store.loadSnapshot(); raw.courses[0].weekday = 0;
+      f.files.values.set('/fixture/bit101/school_schedule/snapshot-v1.json', JSON.stringify(raw));
+      let rejected = false; try { f.store.loadCourses('owner'); } catch (_) { rejected = true; }
+      expect(rejected).assertTrue();
+    });
+    it('repairs corrupt formal and backup snapshots only after complete successful network staging', 0, async () => {
+      const f = new Fixture();
+      f.files.values.set('/fixture/bit101/school_schedule/snapshot-v1.json', '{broken');
+      f.files.values.set('/fixture/bit101/school_schedule/snapshot-v1.backup.json', '{broken');
+      await f.sync().refresh();
+      expect(f.store.loadCourses('owner')[0].id).assertEqual('new');
+      expect(f.store.loadExams('owner')[0].id).assertEqual('new');
+    });
+    it('does not repair unknown lost exams by treating partial course success as a complete recovered snapshot', 0, async () => {
+      const f = new Fixture(); f.net.fail = 'exams';
+      const path = '/fixture/bit101/school_schedule/snapshot-v1.json'; f.files.values.set(path, '{broken');
+      expect(await failure(async () => f.sync().refresh())).assertContain('课表快照损坏');
+      expect(f.files.values.get(path)).assertEqual('{broken'); expect(f.published).assertEqual(0);
+    });
+    it('exam or calendar only requests cannot overwrite an unreadable complete schedule', 0, async () => {
+      const f = new Fixture(); const path = '/fixture/bit101/school_schedule/snapshot-v1.json';
+      f.files.values.set(path, '{broken');
+      for (const kind of ['exams', 'calendar']) {
+        expect(await failure(async () => f.sync().refresh(kind as 'exams' | 'calendar', TERM))).assertContain('课表快照损坏');
+      }
+      expect(f.files.values.get(path)).assertEqual('{broken');
+    });
+    it('a backup write failure aborts the new commit and preserves the last complete formal file', 0, async () => {
+      const f = new Fixture(); const path = '/fixture/bit101/school_schedule/snapshot-v1.json';
+      const original = f.files.values.get(path); f.files.fail = true;
+      expect(await failure(async () => f.sync().refresh())).assertContain('保存课表');
+      expect(f.files.values.get(path)).assertEqual(original);
+      expect(f.published).assertEqual(0); expect(f.applied).assertEqual(0);
+    });
+    it('logout empties the recovery backup so later corruption cannot resurrect an old account schedule', 0, async () => {
+      const f = new Fixture(); await f.sync().refresh(); f.store.clearSchoolSnapshot();
+      f.files.values.set('/fixture/bit101/school_schedule/snapshot-v1.json', '{broken');
+      expect(f.store.loadCourses('owner').length).assertEqual(0);
+      expect(f.store.loadExams('owner').length).assertEqual(0);
+      expect(f.store.loadScheduleInfo('owner')).assertEqual(null);
+    });
+    it('stores a fresh generation for every committed snapshot without mutating the input object', 0, () => {
+      const f = new Fixture(); const first = f.store.loadSnapshot();
+      f.store.saveSnapshot(first);
+      const second = f.store.loadSnapshot();
+      expect(first.generation === second.generation).assertFalse();
+      expect(first.owner).assertEqual('owner');
+    });
     it('requires an explicit matching owner at every persisted schedule reader', 0, () => {
       const f = new Fixture();
       for (const owner of [null, '', 'other']) {

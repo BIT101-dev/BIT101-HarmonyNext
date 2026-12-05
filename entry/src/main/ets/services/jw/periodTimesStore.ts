@@ -1,7 +1,7 @@
 // src/main/ets/services/jw/periodTimesStore.ts
 import { Logger } from '../../utils/Logger';
 import fileIo from '@ohos.file.fs'
-import util from '@ohos.util'
+import { acquireScheduleLease, replaceScheduleText } from '../schoolSchedule/ScheduleAccess';
 import { __setPeriodTimesInMemory, getDefaultPeriodTimes, PeriodTime } from './periodTimes'
 
 export interface TimesFilesCtx { filesDir: string }
@@ -40,7 +40,7 @@ export class PeriodTimesStore {
       if (!exists) {
         const def = getDefaultPeriodTimes()
         this.logger.info('file not found, initializing default values.');
-        this.save(def)          // 首次落盘
+        // Reads stay side-effect free, including while a widget delivery holds the schedule lease.
         __setPeriodTimesInMemory(def)
         return def
       }
@@ -76,6 +76,7 @@ export class PeriodTimesStore {
 
   save(list: PeriodTime[]): void {
     const p = this.filePath()
+    const lease = acquireScheduleLease(this.ctx.filesDir);
     try {
       this.logger.debug('save path:', p);
       const parent = p.slice(0, Math.max(0, p.lastIndexOf('/')))
@@ -87,19 +88,12 @@ export class PeriodTimesStore {
       }
 
       const json = JSON.stringify(list, null, 2)
-      const fd = fileIo.openSync(p, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY)
-      try {
-        const encoder = new util.TextEncoder()
-        const bytes = encoder.encodeInto(json)
-        this.logger.debug('save bytes:', bytes.byteLength);
-        fileIo.writeSync(fd.fd, bytes.buffer)
-      } finally {
-        try { fileIo.closeSync(fd) } catch {}
-      }
+      replaceScheduleText(p, json);
       __setPeriodTimesInMemory(list)
       this.logger.debug('save success');
     } catch (e) {
       this.logger.error('save failed:', e, 'path:', p);
-    }
+      throw e as Error;
+    } finally { lease.close(); }
   }
 }
