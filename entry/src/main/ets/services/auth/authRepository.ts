@@ -71,6 +71,11 @@ export class AuthRepository {
     return await this.requestBit101Login(params);
   }
 
+  async loginBit101DigestStaged(sid: string, digest: string): Promise<string> {
+    if (!sid.trim() || !/^[a-f0-9]{32}$/.test(digest)) throw new Error('社区密码摘要格式异常');
+    return await this.requestBit101Digest(sid.trim(), digest);
+  }
+
   /** The server issues fake_cookie through /user/register after WebVPN verification. */
   async registerBit101Staged(
     params: { password: string },
@@ -104,7 +109,11 @@ export class AuthRepository {
   private async requestBit101Login(params: { sid: string; password: string }): Promise<string> {
     const sid = params.sid?.trim();
     const pwdMd5 = md5HexLower(params.password || '');
-    if (!sid || !pwdMd5) throw new Error('sid & password required');
+    if (!sid || !params.password) throw new Error('sid & password required');
+    return await this.requestBit101Digest(sid, pwdMd5);
+  }
+
+  private async requestBit101Digest(sid: string, pwdMd5: string): Promise<string> {
 
     const res = await this.http.request<Bit101LoginResp>({
       url: '/user/login',
@@ -115,8 +124,8 @@ export class AuthRepository {
     // 兼容 {fake_cookie:""} 或 {data:{fake_cookie:""}}
     const body: any = typeof res.data === 'object' ? res.data : JSON.parse(res.text);
     const fake = body?.fake_cookie ?? body?.data?.fake_cookie;
-    if (!fake) throw new Error('BIT101 login: fake_cookie missing');
-    return String(fake);
+    if (typeof fake !== 'string' || !fake.trim()) throw new Error('BIT101 login: fake_cookie missing');
+    return fake;
   }
 
 
@@ -183,22 +192,23 @@ export class AuthRepository {
   }
 
   // 封装的高阶登录：init → encrypt → verify → 保存会话（若后端返回 token）
-  async loginViaWebVpnVerify(params: { sid: string; password: string; captcha?: string }): Promise<VerifyResult> {
+  async loginViaWebVpnVerify(params: { sid: string; password: string; captcha?: string; isActive?: () => boolean }): Promise<VerifyResult> {
     return await this.loginViaWebVpnVerifyInternal(params, true);
   }
 
-  async loginViaWebVpnVerifyStaged(params: { sid: string; password: string; captcha?: string }): Promise<VerifyResult> {
+  async loginViaWebVpnVerifyStaged(params: { sid: string; password: string; captcha?: string; isActive?: () => boolean }): Promise<VerifyResult> {
     return await this.loginViaWebVpnVerifyInternal(params, false);
   }
 
   private async loginViaWebVpnVerifyInternal(
-    params: { sid: string; password: string; captcha?: string },
+    params: { sid: string; password: string; captcha?: string; isActive?: () => boolean },
     persist: boolean,
   ): Promise<VerifyResult> {
     const { sid, password } = params;
     if (!sid || !password) throw new Error('sid & password required');
 
     const init = await this.initVerify(sid);
+    if (params.isActive && !params.isActive()) throw new Error('Authentication no longer active');
     const encrypted = encryptPassword(password, init.salt);
     const ret = await this.verify({
       sid,

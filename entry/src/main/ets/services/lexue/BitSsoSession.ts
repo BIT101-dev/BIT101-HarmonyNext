@@ -6,6 +6,7 @@ import type { CookieDump } from '../../core/network/cookieJar';
 import { LexueCookieStore } from '../storage/LexueCookieStore';
 import { loginViaWebvpn } from './BitSsoWebvpn';
 import { SchoolAuthService } from '../school/SchoolAuthService';
+import { assertVerifiedSchoolIdentity } from '../school/SchoolIdentityPolicy';
 import { LexueBootstrap } from '../school/bootstrap/LexueBootstrap';
 import {
   inferRestoredBitSsoState,
@@ -70,6 +71,7 @@ export class BitSsoSession {
   private readonly client: RcpSession;
   private readonly schoolAuth?: SchoolAuthService;
   private loggedInSso = false;
+  private identityVerified = false;
   private loggedInLexue = false;
   private readonly cookieStore: LexueCookieStore;
   private readonly webvpnLexueBase?: string;
@@ -123,6 +125,21 @@ export class BitSsoSession {
 
   isFullyLoggedIn(): boolean {
     return isBitSsoSessionReady(this.useWebvpn, this.loggedInSso, this.loggedInLexue);
+  }
+
+  isIdentityVerified(): boolean { return this.identityVerified; }
+
+  /** A fresh identity verification is independent of Lexue availability. */
+  async loginSchoolIdentity(username: string, password: string): Promise<void> {
+    this.identityVerified = false;
+    await this.loginSso(username, password);
+    this.identityVerified = true;
+  }
+
+  async connectLexue(): Promise<void> {
+    if (!this.identityVerified) throw new Error('学校身份尚未验证');
+    await this.ensureLexueSession();
+    this.loggedInLexue = true;
   }
 
   async loginToLexue(username: string, password: string): Promise<void> {
@@ -310,6 +327,7 @@ export class BitSsoSession {
       undefined,
       this.smsCodeHandler,
     );
+    assertVerifiedSchoolIdentity(loginResp, this.jar.dump());
 
     if (this.debug) {
       this.logger.debug('loginResp status =', loginResp.statusCode, 'effectiveUrl =', loginResp.effectiveUrl);
@@ -332,9 +350,15 @@ export class BitSsoSession {
       if (!this.schoolAuth) {
         throw new Error('[BitSsoSession] schoolAuth is not initialized for WebVPN mode');
       }
-      await this.schoolAuth.loginWebvpnPortal(username, password);
-      const dump = this.schoolAuth.getCookieDump();
-      this.jar.restoreFromDump(dump);
+      try {
+        await this.schoolAuth.loginWebvpnPortal(username, password);
+      } catch (error) {
+        if (!this.schoolAuth.isIdentityVerified()) throw error;
+        // CAS has verified the identity. Portal landing is a business-session
+        // warning and must not discard that successful authentication.
+        this.logger.warn('School identity verified; WebVPN portal unavailable');
+      }
+      this.jar.restoreFromDump(this.schoolAuth.getCookieDump());
     } else {
       await this.loginSsoInner(username, password);
     }
@@ -396,6 +420,7 @@ export class BitSsoSession {
   async clearPersistentSession(): Promise<void> {
     this.jar.clear();
     this.loggedInSso = false;
+    this.identityVerified = false;
     this.loggedInLexue = false;
     if (this.persistCookies) {
       try {

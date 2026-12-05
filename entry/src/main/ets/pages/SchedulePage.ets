@@ -1,3 +1,6 @@
+import { createScheduleSync } from '../services/schoolSchedule/ScheduleSyncPlatform';
+import { AuthFlowError } from '../services/auth/AuthFailure';
+import { authenticationSession } from '../services/auth/AuthenticationSession';
 // entry/src/main/ets/pages/SchedulePage.ets
 import { Logger } from '../utils/Logger';
 import fileIo from '@ohos.file.fs'
@@ -84,6 +87,9 @@ export default struct SchedulePage {
   // --- 状态管理 ---
   @State loading: boolean = true
   @State err: string = ''
+  @State syncStatus: string = ''
+  @State examSyncWarning: boolean = false
+  private loadRevision: number = 0
   @State hasWebvpn: boolean = false
   @State weekStartISO: string = ''  // 周一 YYYY-MM-DD
   @State weekTitle: string = ''     // “MM/DD - MM/DD”
@@ -133,9 +139,25 @@ export default struct SchedulePage {
   private semRepo?: SemesterRepository
   private timesStore?: PeriodTimesStore
   private scheduleLoadInFlight: boolean = false
+  private scheduleOwner: string | null = null
+  private stopIdentityObserver: (() => void) | null = null
 
   // --- 生命周期 ---
   aboutToAppear(): void {
+    this.stopIdentityObserver = authenticationSession.observeIdentity(() => {
+      this.loadRevision++;
+      this.scheduleOwner = null;
+      this.weekLayouts = [];
+      this.courseColors = {};
+      this.showCourseDlg = false;
+      this.showExamDlg = false;
+      this.dlgCourse = null;
+      this.dlgExam = null;
+      this.dlgEv = null;
+      this.dlgRaw = null;
+      this.syncStatus = '';
+      this.examSyncWarning = false;
+    });
     this.logger.info('aboutToAppear: Fired. Initializing.');
     this.initWeek()
     this.syncPeriodTimesFromSettings()
@@ -146,22 +168,41 @@ export default struct SchedulePage {
   }
 
 
+  aboutToDisappear(): void {
+    this.loadRevision += 1;
+    if (this.stopIdentityObserver) this.stopIdentityObserver();
+    this.stopIdentityObserver = null;
+  }
+
   // --- 核心数据加载逻辑 (保留) ---
   private async loadLocalFirst(forceRefresh: boolean) {
+    try { await this.loadLocalFirstChecked(forceRefresh); }
+    catch (error) {
+      this.loading = false;
+      this.err = error instanceof Error ? error.message : '读取课表失败，请重试';
+    }
+  }
+
+  private async loadLocalFirstChecked(forceRefresh: boolean) {
     this.err = ''
     const filesDir = this.getFilesDir()
     if (!filesDir || filesDir.length === 0) {
       this.loading = false; this.err = '无法获取应用文件目录'; return
     }
     const localScheduleStore = new ScheduleLocalStore({ filesDir });
-    const cachedInfo = localScheduleStore.loadScheduleInfo();
-    let term = this.currentTermSetting.trim() || cachedInfo?.term || '';
-    let firstDay = this.firstDaySetting.trim() ||
-      (cachedInfo?.term === term ? cachedInfo.firstDayISO : '');
-    const hasCache = term.length > 0 && firstDay.length > 0 && localScheduleStore.hasCachedCourses(term);
-    // No async work before cache rendering: page/tab/week switches stay local.
+    const revision = this.loadRevision;
+    const authRevision = authenticationSession.current();
+    const owner = await authenticationSession.serialize(async () => this.store.getUsername());
+    if (revision !== this.loadRevision || authRevision !== authenticationSession.current()) return;
+    this.scheduleOwner = owner;
+    const cachedInfo = localScheduleStore.loadScheduleInfo(owner);
+    let term = cachedInfo?.term || '';
+    let firstDay = cachedInfo?.firstDayISO || '';
+    const hasCache = term.length > 0 && firstDay.length > 0 && localScheduleStore.hasCachedCourses(term, owner);
+    // Local identity check precedes rendering; tab/week switches never authenticate.
+    this.renderSchedule(localScheduleStore, term, firstDay);
+    if (!owner) { this.loading = false; return; }
     if (hasCache) {
-      this.renderSchedule(localScheduleStore, term, firstDay);
       this.loading = false;
       this.logger.info('schedule cache hit term=', term);
       if (!forceRefresh) return;
@@ -170,31 +211,20 @@ export default struct SchedulePage {
     this.loading = !hasCache && this.weekLayouts.length === 0;
     this.scheduleLoadInFlight = true;
     try {
-      const mode = await this.resolveSchoolMode();
-      this.hasWebvpn = mode === 'webvpn';
-      if (term.length === 0) {
-        term = await new CourseTermRepository({ mode, debug: true }).getCurrentTerm();
-      }
-      if (term.length === 0) {
-        throw new Error('未获取到当前学期');
-      }
-      if (firstDay.length === 0) {
-        firstDay = await new CourseTermRepository({ mode, debug: true }).getFirstDay(term);
-      }
-      if (forceRefresh || !localScheduleStore.hasCachedCourses(term)) {
-        const source = new CourseScheduleApiRepository({ mode, debug: true });
-        const courses = await source.getCourses(term);
-        localScheduleStore.saveCourses(courses);
-      }
-      localScheduleStore.saveScheduleInfo({ term, firstDayISO: firstDay });
+      const loadRevision = this.loadRevision;
+      const result = await createScheduleSync(filesDir).refresh('all', term,
+        (step: string) => { this.syncStatus = step; }, () => loadRevision === this.loadRevision);
+      term = result.term;
+      firstDay = result.firstDay;
+      this.examSyncWarning = result.examWarning.length > 0;
+      this.syncStatus = result.examWarning;
       this.renderSchedule(localScheduleStore, term, firstDay);
       this.loading = false;
-      await new CourseScheduleSettingsStore().saveTermInfo(term, firstDay);
-      publishScheduleWidgets(filesDir);
     } catch (e) {
+      if (e instanceof AuthFlowError && e.kind === 'interaction_cancelled') return;
       const msg: string = (e instanceof Error) ? e.message : String(e);
       if (hasCache) {
-        uiShowToast(this.getUIContext(), { message: '刷新失败，已保留本地课表' });
+        this.syncStatus = msg + '（已保留本地课表）';
       } else {
         this.err = msg;
       }
@@ -206,7 +236,7 @@ export default struct SchedulePage {
   }
 
   private renderSchedule(store: ScheduleLocalStore, term: string, firstDay: string): void {
-    const courses = store.loadCourses().filter((item: CourseScheduleItem) => item.term === term);
+    const courses = store.loadCourses(this.scheduleOwner).filter((item: CourseScheduleItem) => item.term === term);
     this.firstWeekISO = firstDay;
     this.courseColors = buildCourseColorMap(courses.map((item: CourseScheduleItem) =>
       utils.makeCourseColorKey(item.name, item.teacher)));
@@ -217,7 +247,7 @@ export default struct SchedulePage {
       periodTimes: this.periodTimes,
       showExamInfo: this.showExamInfoSetting,
       courses,
-      exams: store.loadExams().filter((item: ExamScheduleItem) => item.term === term),
+      exams: store.loadExams(this.scheduleOwner).filter((item: ExamScheduleItem) => item.term === term),
       customSchedules: this.mergeCustomSchedules(store.loadCustomSchedules(), this.customScheduleMemory),
     });
     this.weekLayouts = this.layoutsFromDisplayItems(displayItems);
@@ -417,30 +447,32 @@ export default struct SchedulePage {
   }
 
   private saveCustomSchedule(item: CustomScheduleItem): void {
-    const store = this.createScheduleLocalStore()
-    if (!store) {
-      this.err = '无法获取应用文件目录'
-      return
+    try {
+      const store = this.createScheduleLocalStore();
+      if (!store) throw new Error('无法获取应用文件目录');
+      const items = upsertCustomSchedule(store.loadCustomSchedules(), item);
+      store.saveCustomSchedules(items);
+      this.customScheduleMemory = upsertCustomSchedule(this.customScheduleMemory, item);
+      this.showCustomEditDlg = false;
+      this.dlgCustom = item;
+      this.loadLocalFirst(false);
+    } catch (error) {
+      uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '保存日程失败，请重试' });
     }
-    const items = upsertCustomSchedule(store.loadCustomSchedules(), item)
-    store.saveCustomSchedules(items)
-    this.customScheduleMemory = upsertCustomSchedule(this.customScheduleMemory, item)
-    this.showCustomEditDlg = false
-    this.dlgCustom = item
-    this.loadLocalFirst(false)
   }
 
   private deleteCustomScheduleById(id: string): void {
-    const store = this.createScheduleLocalStore()
-    if (!store) {
-      this.err = '无法获取应用文件目录'
-      return
+    try {
+      const store = this.createScheduleLocalStore();
+      if (!store) throw new Error('无法获取应用文件目录');
+      store.saveCustomSchedules(deleteCustomSchedule(store.loadCustomSchedules(), id));
+      this.customScheduleMemory = deleteCustomSchedule(this.customScheduleMemory, id);
+      this.showCustomDlg = false;
+      this.dlgCustom = null;
+      this.loadLocalFirst(false);
+    } catch (error) {
+      uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '删除日程失败，请重试' });
     }
-    store.saveCustomSchedules(deleteCustomSchedule(store.loadCustomSchedules(), id))
-    this.customScheduleMemory = deleteCustomSchedule(this.customScheduleMemory, id)
-    this.showCustomDlg = false
-    this.dlgCustom = null
-    this.loadLocalFirst(false)
   }
 
   private onNextWeek(): void {
@@ -722,8 +754,8 @@ export default struct SchedulePage {
     if (!store) {
       return legacyLayouts
     }
-    const courses = this.filterCoursesByTerm(store.loadCourses())
-    const exams = this.filterExamsByTerm(store.loadExams())
+    const courses = this.filterCoursesByTerm(store.loadCourses(this.scheduleOwner))
+    const exams = this.filterExamsByTerm(store.loadExams(this.scheduleOwner))
     const customSchedules = this.mergeCustomSchedules(store.loadCustomSchedules(), this.customScheduleMemory)
     if (courses.length === 0 && exams.length === 0 && customSchedules.length === 0) {
       return legacyLayouts
@@ -883,6 +915,21 @@ export default struct SchedulePage {
     }
     return name
   }
+  private async retryExams(): Promise<void> {
+    if (this.scheduleLoadInFlight) return;
+    this.scheduleLoadInFlight = true;
+    const revision = this.loadRevision;
+    try {
+      const result = await createScheduleSync(this.getFilesDir()).refresh('exams', this.currentTermSetting,
+        (step: string) => { this.syncStatus = step; }, () => revision === this.loadRevision);
+      this.examSyncWarning = false;
+      this.syncStatus = '';
+      this.renderSchedule(new ScheduleLocalStore({ filesDir: this.getFilesDir() }), result.term, result.firstDay);
+    } catch (error) {
+      if (!(error instanceof AuthFlowError)) this.syncStatus = error instanceof Error ? error.message : '考试同步失败';
+    } finally { this.scheduleLoadInFlight = false; }
+  }
+
   private async refreshWeek(): Promise<void> {
     await this.loadLocalFirst(true)
   }
@@ -899,7 +946,7 @@ export default struct SchedulePage {
 
         // --- 加载/错误状态 ---
         if (this.loading) {
-          Text('加载中…').fontSize(16)
+          Text(this.syncStatus || '加载中…').fontSize(16)
         } else if (this.err.length > 0) {
           Column() {
             Text('加载失败').fontColor('#ef4444').fontSize(16)
@@ -908,6 +955,14 @@ export default struct SchedulePage {
           }
         } else {
 
+          if (this.syncStatus.length > 0) {
+            Text(this.syncStatus).fontSize(12).maxLines(4)
+            Button(this.examSyncWarning ? '重试考试' : '重试同步')
+              .onClick(() => {
+                if (this.examSyncWarning) this.retryExams();
+                else this.loadLocalFirst(true);
+              })
+          }
           // --- 课表头部 ---
           ScheduleHeaderRow({
             weekNoText: this.weekNoTextComputed,

@@ -12,7 +12,8 @@ export interface RefreshLogin { login(credentials: SavedCredentials): Promise<vo
 /** One refresh at a time. Callers must never clear sessions merely because it is busy. */
 export class LoginRefreshCoordinator {
   private busy: boolean = false;
-  constructor(private credentials: CredentialStore, private auth: RefreshLogin) {}
+  constructor(private credentials: CredentialStore, private auth: RefreshLogin,
+    private clearRejectedCredentials: boolean = true) {}
   async refresh(): Promise<RefreshResult> {
     if (this.busy) return 'BUSY';
     this.busy = true;
@@ -25,7 +26,7 @@ export class LoginRefreshCoordinator {
       } catch (error) {
         // Only an explicit credential rejection can destroy the saved secret.
         if (error instanceof AuthFlowError) {
-          if (error.kind === 'invalid_credentials') await this.credentials.clear();
+          if (error.kind === 'invalid_credentials' && this.clearRejectedCredentials) await this.credentials.clear();
           if (error.kind === 'sms_required' || error.kind === 'interaction_required' || error.kind === 'captcha_required') return 'INTERACTION_REQUIRED';
         }
         return 'FAILED';

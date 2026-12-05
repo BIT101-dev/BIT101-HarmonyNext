@@ -1,3 +1,4 @@
+import { communitySessionRevision, observeCommunitySession } from '../../services/auth/CommunitySessionEvents';
 import { canOpenExternalWebUrl, isHttpWebUrl, shouldShowWebError, WebNavigationState, WebScrollPosition } from './WebNavigationModel';
 import { uiShowToast } from '../../utils/uiContextBridge';
 import { observeWebLogout, webSessionRevision } from '../../services/auth/WebLogout';
@@ -8,6 +9,7 @@ import { Logger } from '../../utils/Logger';
 import { handleFileSelect, WebFileSelectorEvent } from './WebUtils';
 import {
   buildWebSessionInjectionScript,
+  parseWebSessionSyncAction,
   isAllowedInWebView,
   shouldInjectBit101Session,
   WebSessionModel,
@@ -44,7 +46,10 @@ export struct WebPage {
   private readonly sessionModel: WebSessionModel = new WebSessionModel();
   private readonly context: common.UIAbilityContext =
     this.getUIContext().getHostContext() as common.UIAbilityContext;
-  private hasReloadedForSession: boolean = false;
+  @State sessionRefreshPending: boolean = false;
+  private stopSession: () => void = () => {};
+  private syncGeneration: number = 0;
+  private pendingScripts: Set<Promise<string>> = new Set();
   private stopLogout: () => void = () => {};
   private sessionRevision: number = webSessionRevision();
 
@@ -54,16 +59,24 @@ export struct WebPage {
       this.sessionRevision = webSessionRevision();
       this.navigation.clear();
       this.restoreScroll = null; this.restoreUrl = '';
-      this.hasReloadedForSession = false;
+      this.syncGeneration++;
+      this.sessionRefreshPending = false;
       if (this.attached) this.controller.stop();
       this.sessionReady = false;
       this.errorMessage = '已退出登录，点击重试以重新打开网页';
       this.isLoading = false;
+      this.attached = false;
+      await Promise.allSettled(Array.from(this.pendingScripts));
     });
     if (this.sessionRevision !== webSessionRevision()) {
       this.navigation.clear();
       this.sessionRevision = webSessionRevision();
     }
+    this.stopSession = observeCommunitySession(() => {
+      if (this.alive && this.attached && this.sessionReady) {
+        this.syncSessionAfterLoad(this.controller.getUrl(), false);
+      }
+    });
     this.alive = true;
     this.initialUrl = this.navigation.url || this.url;
     if (!isHttpWebUrl(this.initialUrl) || !isAllowedInWebView(this.initialUrl, this.url, this.allowInitialOrigin)) {
@@ -77,7 +90,12 @@ export struct WebPage {
   }
 
   aboutToDisappear(): void {
-    this.stopLogout();
+    const stopLogout = this.stopLogout;
+    // A disappearing view may still have a queued JS write. Keep its logout
+    // listener until those writes finish so logout can drain them before clearing.
+    Promise.allSettled(Array.from(this.pendingScripts)).then(() => { stopLogout(); });
+    this.stopSession();
+    this.syncGeneration++;
     this.alive = false; this.loadGeneration++;
     if (!this.attached || this.sessionRevision !== webSessionRevision() || !this.sessionReady) return;
     try {
@@ -198,6 +216,21 @@ export struct WebPage {
           .height(2)
       }
 
+      if (this.sessionRefreshPending && !this.errorMessage) {
+        Row({ space: 12 }) {
+          Text('登录状态已续期，刷新后生效')
+            .fontSize(14)
+            .fontColor($r('sys.color.ohos_id_color_text_primary'))
+            .layoutWeight(1)
+          Button('刷新')
+            .id('web-session-refresh')
+            .onClick(() => { this.syncSessionAfterLoad(this.controller.getUrl(), true); })
+        }
+        .padding(12)
+        .width('100%')
+        .backgroundColor($r('sys.color.ohos_id_color_background'))
+      }
+
       if (this.errorMessage.length > 0) {
         Column({ space: 16 }) {
           Text(this.errorMessage)
@@ -207,7 +240,7 @@ export struct WebPage {
             .onClick(() => {
               this.errorMessage = '';
               this.isLoading = true;
-              if (this.attached) this.controller.refresh();
+              if (this.attached && this.sessionReady) this.controller.refresh();
               else this.prepareSession();
             })
         }
@@ -223,41 +256,68 @@ export struct WebPage {
 
   private async prepareSession(): Promise<void> {
     const revision = webSessionRevision();
+    const generation = ++this.syncGeneration;
     if (!isHttpWebUrl(this.initialUrl) || !isAllowedInWebView(this.initialUrl, this.url, this.allowInitialOrigin)) {
       this.isLoading = false; this.errorMessage = '链接无效'; return;
     }
     try {
       const session = await this.sessionModel.load();
-      if (!this.alive || revision !== webSessionRevision()) return;
+      if (!this.alive || revision !== webSessionRevision() || generation !== this.syncGeneration) return;
+      if (this.navigation.bindSession(session.username, !!session.fakeCookie, revision)) {
+        this.restoreScroll = null; this.restoreUrl = ''; this.initialUrl = this.url;
+      }
       this.sessionState = session;
     } catch (error) {
+      if (!this.alive || revision !== webSessionRevision() || generation !== this.syncGeneration) return;
       this.logger.error('Load Web session failed', error);
-      this.sessionState = {
-        fakeCookie: '',
-        username: '',
-        credentialState: 'unavailable',
-      };
+      this.errorMessage = '登录状态读取失败，请重试';
+      this.isLoading = false;
     } finally {
-      if (this.alive && revision === webSessionRevision()) this.sessionReady = true;
+      if (this.alive && revision === webSessionRevision() && generation === this.syncGeneration && !this.errorMessage) this.sessionReady = true;
     }
   }
 
-  private async syncSessionAfterLoad(pageUrl: string): Promise<void> {
+  private async syncSessionAfterLoad(pageUrl: string, pageLoaded: boolean = true): Promise<void> {
     const generation = this.loadGeneration;
+    const sync = ++this.syncGeneration;
+    const logoutRevision = webSessionRevision();
+    const revision = communitySessionRevision();
     if (shouldInjectBit101Session(pageUrl)) {
+      let accountTransition: boolean = false;
       try {
         const session = await this.sessionModel.load();
-        if (!this.alive || generation !== this.loadGeneration || this.controller.getUrl() !== pageUrl) return;
+        if (!this.alive || !this.sessionReady || sync !== this.syncGeneration || generation !== this.loadGeneration ||
+          logoutRevision !== webSessionRevision() || revision !== communitySessionRevision() || this.controller.getUrl() !== pageUrl) return;
+        const accountChanged = this.navigation.bindSession(session.username, !!session.fakeCookie, logoutRevision) ||
+          session.username !== this.sessionState.username || (!!this.sessionState.fakeCookie && !session.fakeCookie);
+        accountTransition = accountChanged;
+        if (accountChanged) {
+          this.navigation.clear(); this.restoreScroll = null; this.restoreUrl = '';
+          this.controller.stop();
+          this.controller.clearHistory();
+        }
         this.sessionState = session;
         const themeMode: WebThemeMode = this.themeIsDark ? 'dark' : 'light';
-        await this.controller.runJavaScript(buildWebSessionInjectionScript(session, themeMode));
-        if (!this.alive || generation !== this.loadGeneration) return;
-        if (!this.hasReloadedForSession) {
-          this.hasReloadedForSession = true;
+        const script = this.controller.runJavaScript(buildWebSessionInjectionScript(session, themeMode, pageUrl, pageLoaded, revision));
+        this.pendingScripts.add(script);
+        let result: string;
+        try { result = await script; } finally { this.pendingScripts.delete(script); }
+        if (!this.alive || sync !== this.syncGeneration || generation !== this.loadGeneration ||
+          logoutRevision !== webSessionRevision() || revision !== communitySessionRevision()) return;
+        const action = parseWebSessionSyncAction(result);
+        this.sessionRefreshPending = action === 'refresh';
+        if (action === 'reload' || accountChanged) {
           this.controller.refresh();
           return;
         }
-      } catch (error) { this.logger.error('Sync Web session failed', error); }
+      } catch (error) {
+        this.logger.error('Sync Web session failed', error);
+        if (accountTransition && this.alive && sync === this.syncGeneration && logoutRevision === webSessionRevision()) {
+          this.sessionReady = false; this.attached = false;
+          this.sessionRefreshPending = false; this.isLoading = false;
+          this.errorMessage = '登录状态已改变，请重新打开网页';
+        }
+      }
     }
     if (this.restoreScroll && this.restoreUrl === pageUrl && generation === this.loadGeneration) {
       try { this.controller.scrollTo(this.restoreScroll.x, this.restoreScroll.y); }

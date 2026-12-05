@@ -4,6 +4,15 @@ import { WebNavigationState, webBackward, WebBackTarget, shouldShowWebError, can
 
 export default function webNavigationTest() {
   describe('Shared Web container browsing policy', () => {
+    it('preserves navigation through renewal and clears it after account removal replacement or logout', 0, () => {
+      const state = new WebNavigationState();
+      expect(state.bindSession('a', true, 1)).assertFalse(); state.recordUrl('https://bit101.cn/draft');
+      state.recordHistory(new Uint8Array([1, 2]));
+      expect(state.bindSession('a', true, 1)).assertFalse(); expect(state.history !== null).assertTrue();
+      expect(state.bindSession('b', true, 1)).assertTrue(); expect(state.history).assertNull(); expect(state.url).assertEqual('');
+      state.recordUrl('https://bit101.cn/'); expect(state.bindSession('b', false, 1)).assertTrue();
+      state.recordUrl('https://bit101.cn/'); expect(state.bindSession('b', false, 2)).assertTrue(); expect(state.url).assertEqual('');
+    });
     it('preserves per-page URL, history and scroll in memory and isolates browser pages', 0, () => {
       const state = new WebNavigationState(); state.recordUrl('https://bit101.cn/gallery/1');
       state.recordScroll(10, 300); state.recordHistory(new Uint8Array([1, 2]));

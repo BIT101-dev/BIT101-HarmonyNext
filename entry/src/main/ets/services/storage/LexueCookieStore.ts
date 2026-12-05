@@ -1,3 +1,4 @@
+import { authenticationSession } from '../auth/AuthenticationSession';
 // entry/src/main/ets/services/storage/LexueCookieStore.ts
 import { Logger } from '../../utils/Logger';
 import preferences from '@ohos.data.preferences';
@@ -64,6 +65,7 @@ export class LexueCookieStore {
   async saveCookieDump(dump: CookieDump): Promise<void> {
     const pref = await this.getPref();
     const key = this.getKeyForScope();
+    authenticationSession.changed('school');
     await guardAsyncStorage('LexueCookieStore.saveCookieDump', async () => {
       await pref.put(key, JSON.stringify(dump ?? []));
       await pref.flush();
@@ -105,6 +107,7 @@ export class LexueCookieStore {
   async clearCookieDump(): Promise<void> {
     const pref = await this.getPref();
     const key = this.getKeyForScope();
+    authenticationSession.changed('school');
     await guardAsyncStorage('LexueCookieStore.clearCookieDump', async () => {
       await pref.delete(key);
 

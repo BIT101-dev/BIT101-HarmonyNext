@@ -1,8 +1,9 @@
 import { uiBack, uiShowToast } from '../../utils/uiContextBridge';
-import { CampusInfo, FreeClassroomRepository } from '../../services/jw/freeClassroomRepository';
-import { detectSchoolLoginMode } from '../../services/school/SchoolNetworkProbe';
+import { CampusInfo } from '../../services/jw/freeClassroomRepository';
+import { freeClassroomQueries } from '../../services/jw/freeClassroomQueryPlatform';
+import { authenticationSession } from '../../services/auth/AuthenticationSession';
+import { AuthFlowError } from '../../services/auth/AuthFailure';
 import type { SchoolLoginMode } from '../../services/school/SchoolAuthTypes';
-import { doOperationRequiresLogin, LoginHealthService } from '../../services/auth/LoginHealthService';
 import {
   buildFreeClassroomSettingSuccessToastText,
   buildFreeClassroomCampusDialogModel,
@@ -35,8 +36,9 @@ import {
 @Component
 struct FreeClassroomSettingPage {
   private store = new FreeClassroomSettingsStore();
-  private repo = new FreeClassroomRepository({ debug: true, mode: 'inner' });
-  private loginHealthService: LoginHealthService = new LoginHealthService();
+  private pageRevision: number = 0;
+  private active: boolean = false;
+  private stopIdentityObserver: (() => void) | null = null;
 
   @State currentCampusCode: string = DEFAULT_FREE_CLASSROOM_SETTINGS.currentCampusCode;
   @State currentCampusName: string = DEFAULT_FREE_CLASSROOM_SETTINGS.currentCampusName;
@@ -50,8 +52,19 @@ struct FreeClassroomSettingPage {
   private thresholdDialogController: CustomDialogController | null = null;
 
   aboutToAppear(): void {
+    this.active = true;
+    this.stopIdentityObserver = authenticationSession.observeIdentity(() => {
+      this.pageRevision++; this.campusList = []; this.loadingCampus = false; this.showCampusDialog = false;
+    });
     this.bootstrap();
   }
+  aboutToDisappear(): void {
+    this.active = false; this.pageRevision++;
+    if (this.stopIdentityObserver) this.stopIdentityObserver();
+    this.stopIdentityObserver = null;
+  }
+  onPageHide(): void { this.active = false; this.pageRevision++; }
+  onPageShow(): void { if (!this.active) { this.active = true; this.loadCampusList(); } }
 
   private async bootstrap(): Promise<void> {
     await this.loadSettings();
@@ -79,33 +92,18 @@ struct FreeClassroomSettingPage {
   }
 
   private async loadCampusList(): Promise<void> {
-    this.loadingCampus = true;
-    this.errorText = '';
+    const revision = this.pageRevision;
+    const active = (): boolean => this.active && revision === this.pageRevision;
+    this.loadingCampus = true; this.errorText = '';
     try {
-      this.campusList = await doOperationRequiresLogin<CampusInfo[]>(
-        async (): Promise<CampusInfo[]> => await this.loadCampusListWithoutState(),
-        async () => await this.loginHealthService.checkLogin(),
-        'jxzx',
-      );
-    } catch (e) {
-      this.errorText = e instanceof Error ? e.message : String(e);
-      if (this.errorText.includes('教务应用登录态不可用')) {
-        uiShowToast(this.getUIContext(), { message: this.errorText });
-      }
-    } finally {
-      this.loadingCampus = false;
-    }
-  }
-
-  private async loadCampusListWithoutState(): Promise<CampusInfo[]> {
-    try {
-      this.loginMode = await detectSchoolLoginMode({ debug: true });
-    } catch (_) {
-      this.loginMode = 'inner';
-    }
-    this.repo = new FreeClassroomRepository({ debug: true, mode: this.loginMode });
-    await this.repo.restoreWebvpnCookiesFromStorage();
-    return await this.repo.getCampusInfos();
+      const result = await freeClassroomQueries.getCampuses(active, true);
+      await freeClassroomQueries.publish(result, active, campuses => {
+        this.campusList = campuses; this.loginMode = result.mode;
+      });
+    } catch (error) {
+      if (!active() || error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
+      this.errorText = error instanceof Error ? error.message : '获取校区失败，请重试';
+    } finally { if (active()) this.loadingCampus = false; }
   }
 
   private async selectCampus(campus: CampusInfo): Promise<void> {
@@ -403,6 +401,7 @@ struct FreeClassroomSettingPage {
           currentCampusCode: this.currentCampusCode,
           loading: this.loadingCampus,
           errorText: this.errorText,
+          onRetry: () => { this.loadCampusList(); },
           onDismiss: () => {
             this.showCampusDialog = false;
           },
@@ -426,6 +425,7 @@ struct FreeClassroomCampusSelectOverlay {
   @Prop errorText: string = '';
   onDismiss: () => void = () => {};
   onSelect: (campus: CampusInfo) => void = () => {};
+  onRetry: () => void = () => {};
 
   private dialogModel(): FreeClassroomCampusDialogModel {
     return buildFreeClassroomCampusDialogModel(this.campusList, this.currentCampusCode);
@@ -474,15 +474,20 @@ struct FreeClassroomCampusSelectOverlay {
             .height(240)
             .padding({ left: 24, right: 24 })
         } else if (resolveFreeClassroomCampusDialogState(this.loading, this.campusList.length, this.errorText) === 'error') {
-          Text(this.errorText)
+          Column({ space: 12 }) {
+            Text(this.errorText)
             .fontSize(14)
             .fontColor('#B91C1C')
             .textAlign(TextAlign.Center)
             .width('100%')
-            .height(240)
             .padding({ left: 24, right: 24 })
             .maxLines(4)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Button('重试获取校区').onClick(() => { this.onRetry(); })
+          }
+          .width('100%')
+          .height(240)
+          .justifyContent(FlexAlign.Center)
         } else {
           List() {
             ForEach(this.campusList, (campus: CampusInfo) => {

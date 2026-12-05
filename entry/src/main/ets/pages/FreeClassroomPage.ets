@@ -1,20 +1,18 @@
+import { FreeClassroomPageModel, BuildingClassroomState, FreeClassroomPageState } from '../services/jw/freeClassroomPageModel';
+import { freeClassroomQueries } from '../services/jw/freeClassroomQueryPlatform';
+import { authenticationSession } from '../services/auth/AuthenticationSession';
+import { AuthFlowError } from '../services/auth/AuthFailure';
 import { Logger } from '../utils/Logger';
-import { uiPushUrl, uiShowToast } from '../utils/uiContextBridge';
+import { uiPushUrl } from '../utils/uiContextBridge';
 import {
-  buildClassroomDayRows,
   BuildingInfo,
   ClassroomBusyStatus,
   computeClassroomBusyStatus,
-  FreeClassroomRepository,
   FreeClassroomRow,
-  guessCurrentSchoolTermCode,
-  resolveFreeClassroomTermCode,
   sortFreeClassroomRowsForAndroidDisplay,
   visibleFreeClassroomBuildingsForSelectedCampus,
 } from '../services/jw/freeClassroomRepository';
 import { getPeriodTimesInMemory, PeriodTime } from '../services/jw/periodTimes';
-import { detectSchoolLoginMode } from '../services/school/SchoolNetworkProbe';
-import type { SchoolLoginMode } from '../services/school/SchoolAuthTypes';
 import {
   DEFAULT_FREE_CLASSROOM_SETTINGS,
   FREE_CLASSROOM_APP_CAMPUS_CODE,
@@ -23,7 +21,6 @@ import {
   FREE_CLASSROOM_APP_HIDE_BUSY,
   FreeClassroomSettingsStore,
 } from '../services/storage/FreeClassroomSettingsStore';
-import { COURSE_SCHEDULE_APP_CURRENT_TERM } from '../services/storage/CourseScheduleSettingsStore';
 import {
   FREE_CLASSROOM_FAB_BOTTOM_PADDING_VP,
   FREE_CLASSROOM_FAB_GAP_VP,
@@ -45,39 +42,17 @@ import {
   shouldResetFreeClassroomCampus,
 } from '../components/freeClassroom/freeClassroomUiModel';
 
-interface BuildingClassroomState {
-  buildingId: string;
-  loading: boolean;
-  rows: FreeClassroomRow[];
-  errorText: string;
-  cacheValidUntilMs: number;
-}
-
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
-function formatDateISO(date: Date): string {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-}
-
 function formatClock(date: Date): string {
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-function parseClockMinutes(text: string): number {
-  const parts = text.split(':');
-  if (parts.length < 2) return 0;
-  const hour = Number(parts[0]);
-  const minute = Number(parts[1]);
-  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return 0;
-  return Math.max(0, Math.min(1439, Math.floor(hour) * 60 + Math.floor(minute)));
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
 @Component
 export default struct FreeClassroomPage {
   private logger = new Logger('FreeClassroomPage');
-  private repo = new FreeClassroomRepository({ debug: true, mode: 'inner' });
   private settingsStore = new FreeClassroomSettingsStore();
   private listScroller: Scroller = new Scroller();
   private clockTimer: number = -1;
@@ -88,149 +63,112 @@ export default struct FreeClassroomPage {
   @State expandedBuildingIds: string[] = [];
   @State classroomStates: BuildingClassroomState[] = [];
   @State nowClockText: string = formatClock(new Date());
-  @State termCode: string = guessCurrentSchoolTermCode();
-  @State loginMode: SchoolLoginMode = 'inner';
   @State showBackToTop: boolean = false;
   @State loadedCampusCode: string = DEFAULT_FREE_CLASSROOM_SETTINGS.currentCampusCode;
   @State loadedCampusName: string = DEFAULT_FREE_CLASSROOM_SETTINGS.currentCampusName;
-  @StorageLink(COURSE_SCHEDULE_APP_CURRENT_TERM) courseScheduleCurrentTerm: string = '';
   @StorageLink(FREE_CLASSROOM_APP_CAMPUS_CODE) @Watch('onCampusStorageChanged') currentCampusCode: string = DEFAULT_FREE_CLASSROOM_SETTINGS.currentCampusCode;
   @StorageLink(FREE_CLASSROOM_APP_CAMPUS_NAME) @Watch('onCampusStorageChanged') currentCampusName: string = DEFAULT_FREE_CLASSROOM_SETTINGS.currentCampusName;
   @StorageLink(FREE_CLASSROOM_APP_HIDE_BUSY) hideBusyClassroom: boolean = DEFAULT_FREE_CLASSROOM_SETTINGS.hideBusyClassroom;
   @StorageLink(FREE_CLASSROOM_APP_FREE_THRESHOLD) freeMinutesThreshold: number = DEFAULT_FREE_CLASSROOM_SETTINGS.freeMinutesThreshold;
 
+  private pageVisible: boolean = false;
+  private pageRevision: number = 0;
+  private bootstrapSequence: number = 0;
+  private loadingSettings: boolean = false;
+  private stopIdentityObserver: (() => void) | null = null;
+  private stopSchoolObserver: (() => void) | null = null;
+  private model = new FreeClassroomPageModel({ queries: freeClassroomQueries,
+    times: () => getPeriodTimesInMemory(), version: () => authenticationSession.domainVersion('school'),
+    campus: () => this.currentCampusCode,
+    changed: (state: FreeClassroomPageState) => {
+      this.loadingBuildings = state.loading; this.errorText = state.error;
+      this.buildingList = state.buildings; this.expandedBuildingIds = state.expanded;
+      this.classroomStates = state.rooms;
+      if (!state.loading) {
+        this.loadedCampusCode = this.currentCampusCode; this.loadedCampusName = this.currentCampusName;
+      }
+    },
+  });
+
   aboutToAppear(): void {
+    this.pageVisible = true;
+    this.stopIdentityObserver = authenticationSession.observeIdentity(() => {
+      this.pageRevision++; this.bootstrapSequence++; this.model.stop();
+      this.errorText = '账号状态已改变，请重新查询';
+    });
+    this.stopSchoolObserver = authenticationSession.observeSchoolVersion(() => { this.model.invalidateSession(); });
     this.bootstrap();
-    this.clockTimer = setInterval((): void => {
-      this.tickClock();
-    }, 60000);
+    this.clockTimer = setInterval((): void => { this.tickClock(); }, 60000);
   }
 
   aboutToDisappear(): void {
-    if (this.clockTimer >= 0) {
-      clearInterval(this.clockTimer);
-      this.clockTimer = -1;
-    }
+    this.pageVisible = false; this.pageRevision++; this.bootstrapSequence++; this.model.stop();
+    if (this.stopIdentityObserver) this.stopIdentityObserver();
+    if (this.stopSchoolObserver) this.stopSchoolObserver();
+    this.stopIdentityObserver = null; this.stopSchoolObserver = null;
+    if (this.clockTimer >= 0) { clearInterval(this.clockTimer); this.clockTimer = -1; }
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false; this.pageRevision++; this.model.stop();
   }
 
   onPageShow(): void {
-    this.refreshAfterSettingsPage();
-  }
-
-  private showToast(message: string): void {
-    uiShowToast(this.getUIContext(), { message });
+    if (!this.pageVisible) { this.pageVisible = true; this.bootstrap(); }
+    else this.refreshAfterSettingsPage();
   }
 
   private onCampusStorageChanged(): void {
-    if (!shouldReloadFreeClassroomBuildingsAfterCampusStorageChange(
-      this.loadedCampusCode,
-      this.loadedCampusName,
-      this.currentCampusCode,
-      this.currentCampusName,
-    )) {
-      return;
-    }
-    this.bootstrap().catch((err: Error) => {
-      this.logger.error('reload buildings after campus storage changed failed:', err);
-    });
+    if (!this.pageVisible || this.loadingSettings) return;
+    if (!shouldReloadFreeClassroomBuildingsAfterCampusStorageChange(this.loadedCampusCode,
+      this.loadedCampusName, this.currentCampusCode, this.currentCampusName)) return;
+    this.bootstrapSequence++;
+    this.model.start(this.currentCampusCode).catch((error: Error) => { this.logger.warn('Campus refresh failed', error); });
   }
 
-  private friendlyError(message: string): string {
-    if (message.includes('response is not JSON') || message.includes('/cas/login') || message.includes('统一身份认证')) {
-      return '教务登录态不可用，请重新登录后再试';
-    }
-    return message;
-  }
-
-  private async bootstrap(): Promise<void> {
-    this.loadingBuildings = true;
-    this.errorText = '';
+  private async bootstrap(force: boolean = false): Promise<void> {
+    const revision = this.pageRevision; const sequence = ++this.bootstrapSequence;
+    this.loadingBuildings = true; this.errorText = '';
     try {
       await this.reloadSettings();
-      const campusCodeForRequest = this.currentCampusCode;
-      const campusNameForRequest = this.currentCampusName;
-      this.resetBuildingSelection();
-      try {
-        this.loginMode = await detectSchoolLoginMode({ debug: true });
-      } catch (modeError) {
-        this.loginMode = 'inner';
-        this.logger.warn('detectSchoolLoginMode failed, fallback to inner:', modeError);
+      if (!this.pageVisible || revision !== this.pageRevision || sequence !== this.bootstrapSequence) return;
+      await this.model.start(this.currentCampusCode, force);
+    } catch (error) {
+      if (!this.pageVisible || revision !== this.pageRevision || sequence !== this.bootstrapSequence) return;
+      if (!(error instanceof AuthFlowError && error.kind === 'interaction_cancelled')) {
+        this.errorText = error instanceof Error ? error.message : '读取空教室设置失败，请重试';
       }
-      this.repo = new FreeClassroomRepository({ debug: true, mode: this.loginMode });
-      await this.repo.restoreWebvpnCookiesFromStorage();
-      this.buildingList = await this.repo.getBuildingInfos(campusCodeForRequest);
-      this.loadedCampusCode = campusCodeForRequest;
-      this.loadedCampusName = campusNameForRequest;
-    } catch (e) {
-      const msg = this.friendlyError(e instanceof Error ? e.message : String(e));
-      this.errorText = msg;
-      this.logger.error('load buildings failed:', msg);
-      this.showToast('拉取教学楼信息失败 Orz...');
-    } finally {
       this.loadingBuildings = false;
     }
   }
 
-  private resetBuildingSelection(): void {
-    this.expandedBuildingIds = [];
-    this.classroomStates = [];
-    this.showBackToTop = false;
-    this.listScroller.scrollToIndex(0, false);
+  private async reloadSettings(): Promise<void> {
+    const revision = this.pageRevision;
+    const campus = this.currentCampusCode; const campusName = this.currentCampusName;
+    this.loadingSettings = true;
+    try {
+      const settings = await this.settingsStore.load();
+      if (!this.pageVisible || revision !== this.pageRevision) return;
+      if (campus !== this.currentCampusCode || campusName !== this.currentCampusName) return;
+      this.currentCampusCode = settings.currentCampusCode; this.currentCampusName = settings.currentCampusName;
+      this.hideBusyClassroom = settings.hideBusyClassroom; this.freeMinutesThreshold = settings.freeMinutesThreshold;
+    } finally { this.loadingSettings = false; }
   }
 
   private async refreshAfterSettingsPage(): Promise<void> {
-    await this.reloadSettings();
-    if (shouldResetFreeClassroomCampus(
-      this.loadedCampusCode,
-      this.loadedCampusName,
-      this.currentCampusCode,
-      this.currentCampusName,
-    )) {
-      this.resetBuildingSelection();
-      await this.bootstrap();
-    }
-  }
-
-  private async reloadSettings(): Promise<void> {
     try {
-      const settings = await this.settingsStore.load();
-      this.currentCampusCode = settings.currentCampusCode;
-      this.currentCampusName = settings.currentCampusName;
-      this.hideBusyClassroom = settings.hideBusyClassroom;
-      this.freeMinutesThreshold = settings.freeMinutesThreshold;
-      this.termCode = resolveFreeClassroomTermCode(this.courseScheduleCurrentTerm);
-    } catch (e) {
-      this.logger.warn('reloadSettings failed:', e);
-      this.termCode = resolveFreeClassroomTermCode(this.courseScheduleCurrentTerm);
-    }
+      await this.reloadSettings();
+      if (!this.pageVisible) return;
+      if (shouldResetFreeClassroomCampus(this.loadedCampusCode, this.loadedCampusName,
+        this.currentCampusCode, this.currentCampusName)) await this.model.start(this.currentCampusCode);
+      else await this.model.tick();
+    } catch (error) { this.logger.warn('Reloading classroom settings failed', error); }
   }
 
   private tickClock(): void {
+    if (!this.pageVisible) return;
     this.nowClockText = formatClock(new Date());
-    this.refreshInvalidExpandedBuildings();
-  }
-
-  private refreshInvalidExpandedBuildings(): void {
-    const nowMs = Date.now();
-    for (let i = 0; i < this.expandedBuildingIds.length; i++) {
-      const buildingId = this.expandedBuildingIds[i];
-      const state = this.findBuildingState(buildingId);
-      if (state.rows.length > 0 && state.cacheValidUntilMs <= nowMs && !state.loading) {
-        const building = this.findBuilding(buildingId);
-        if (building) {
-          this.loadClassrooms(building, true);
-        }
-      }
-    }
-  }
-
-  private findBuilding(buildingId: string): BuildingInfo | null {
-    for (let i = 0; i < this.buildingList.length; i++) {
-      if (this.buildingList[i].buildingIndex === buildingId) {
-        return this.buildingList[i];
-      }
-    }
-    return null;
+    this.model.tick().catch((error: Error) => { this.logger.warn('Classroom clock refresh failed', error); });
   }
 
   private visibleBuildingList(): BuildingInfo[] {
@@ -238,121 +176,16 @@ export default struct FreeClassroomPage {
   }
 
   private findBuildingState(buildingId: string): BuildingClassroomState {
-    for (let i = 0; i < this.classroomStates.length; i++) {
-      if (this.classroomStates[i].buildingId === buildingId) {
-        return this.classroomStates[i];
-      }
-    }
-    return {
-      buildingId,
-      loading: false,
-      rows: [],
-      errorText: '',
-      cacheValidUntilMs: 0,
+    return this.classroomStates.find(state => state.buildingId === buildingId) ?? {
+      buildingId, loading: false, rows: [], errorText: '', cacheValidUntilMs: 0,
+      hasResult: false, date: '', version: authenticationSession.domainVersion('school'),
     };
   }
 
-  private upsertBuildingState(state: BuildingClassroomState): void {
-    const next: BuildingClassroomState[] = [];
-    let replaced = false;
-    for (let i = 0; i < this.classroomStates.length; i++) {
-      if (this.classroomStates[i].buildingId === state.buildingId) {
-        next.push(state);
-        replaced = true;
-      } else {
-        next.push(this.classroomStates[i]);
-      }
-    }
-    if (!replaced) {
-      next.push(state);
-    }
-    this.classroomStates = next;
-  }
-
-  private nextCacheDeadlineMs(): number {
-    const now = new Date();
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
-    const periodTimes = getPeriodTimesInMemory();
-    for (let i = 0; i < periodTimes.length; i++) {
-      const start = parseClockMinutes(periodTimes[i].start);
-      const end = parseClockMinutes(periodTimes[i].end);
-      if (start > nowMinutes) {
-        return new Date(now.getFullYear(), now.getMonth(), now.getDate(), Math.floor(start / 60), start % 60).getTime();
-      }
-      if (end > nowMinutes) {
-        return new Date(now.getFullYear(), now.getMonth(), now.getDate(), Math.floor(end / 60), end % 60).getTime();
-      }
-    }
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0).getTime();
-  }
-
-  private isExpanded(buildingId: string): boolean {
-    return this.expandedBuildingIds.indexOf(buildingId) >= 0;
-  }
+  private isExpanded(buildingId: string): boolean { return this.expandedBuildingIds.includes(buildingId); }
 
   private toggleBuilding(building: BuildingInfo): void {
-    const buildingId = building.buildingIndex;
-    if (this.isExpanded(buildingId)) {
-      const next: string[] = [];
-      for (let i = 0; i < this.expandedBuildingIds.length; i++) {
-        if (this.expandedBuildingIds[i] !== buildingId) {
-          next.push(this.expandedBuildingIds[i]);
-        }
-      }
-      this.expandedBuildingIds = next;
-      return;
-    }
-
-    this.expandedBuildingIds = [...this.expandedBuildingIds, buildingId];
-    this.loadClassrooms(building, false);
-  }
-
-  private async loadClassrooms(building: BuildingInfo, force: boolean): Promise<void> {
-    const buildingId = building.buildingIndex;
-    const current = this.findBuildingState(buildingId);
-    if (!force && current.rows.length > 0 && current.cacheValidUntilMs > Date.now()) {
-      return;
-    }
-    if (current.loading) {
-      return;
-    }
-
-    this.upsertBuildingState({
-      buildingId,
-      loading: true,
-      rows: current.rows,
-      errorText: '',
-      cacheValidUntilMs: current.cacheValidUntilMs,
-    });
-
-    try {
-      const periodTimes = getPeriodTimesInMemory();
-      const classrooms = await this.repo.getClassroomInfos({
-        termCode: this.termCode,
-        buildingId,
-        date: formatDateISO(new Date()),
-        periods: [1, periodTimes.length],
-      });
-      const rows = buildClassroomDayRows(classrooms, periodTimes.length);
-      this.upsertBuildingState({
-        buildingId,
-        loading: false,
-        rows,
-        errorText: '',
-        cacheValidUntilMs: this.nextCacheDeadlineMs(),
-      });
-    } catch (e) {
-      const msg = this.friendlyError(e instanceof Error ? e.message : String(e));
-      this.logger.error('load classrooms failed:', building.buildingName, msg);
-      this.showToast('拉取教室信息失败 Orz...');
-      this.upsertBuildingState({
-        buildingId,
-        loading: false,
-        rows: current.rows,
-        errorText: msg,
-        cacheValidUntilMs: 0,
-      });
-    }
+    this.model.toggle(building).catch((error: Error) => { this.logger.warn('Toggling classroom query failed', error); });
   }
 
   private classroomStatus(row: FreeClassroomRow): ClassroomBusyStatus {
@@ -501,6 +334,14 @@ export default struct FreeClassroomPage {
   @Builder
   private ExpandedBuildingContent(building: BuildingInfo) {
     Column({ space: 8 }) {
+      if (this.findBuildingState(building.buildingIndex).errorText.length > 0) {
+        Text(this.findBuildingState(building.buildingIndex).errorText).fontSize(13).fontColor('#B42318')
+        if (this.findBuildingState(building.buildingIndex).rows.length > 0) {
+          Text('刷新失败，以下为此前的查询结果').fontSize(12).fontColor('#64748B')
+        }
+        Button('重试查询').enabled(!this.findBuildingState(building.buildingIndex).loading)
+          .onClick(() => { this.model.load(building, true); })
+      }
       if (resolveExpandedClassroomState(
         this.findBuildingState(building.buildingIndex).loading,
         this.findBuildingState(building.buildingIndex).errorText,
@@ -511,7 +352,7 @@ export default struct FreeClassroomPage {
         this.findBuildingState(building.buildingIndex).loading,
         this.findBuildingState(building.buildingIndex).errorText,
         this.findBuildingState(building.buildingIndex).rows.length,
-      ) === 'empty') {
+      ) === 'empty' && this.findBuildingState(building.buildingIndex).errorText.length === 0) {
         this.MessageTip('未找到教室 :(')
       } else {
         ForEach(this.classroomRowsForDisplay(this.findBuildingState(building.buildingIndex).rows), (row: FreeClassroomRow) => {
@@ -575,6 +416,14 @@ export default struct FreeClassroomPage {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       List({ scroller: this.listScroller }) {
+        if (this.errorText.length > 0 && !this.loadingBuildings) {
+          ListItem() {
+            Column({ space: 8 }) {
+              Text(this.errorText).fontSize(13).fontColor('#B42318')
+              Button('重试获取教学楼').onClick(() => { this.bootstrap(true); })
+            }.padding(12).width('100%')
+          }
+        }
         if (shouldRenderFreeClassroomSummaryHeader()) {
           ListItem() {
             Row().height(0)
@@ -593,7 +442,7 @@ export default struct FreeClassroomPage {
           this.loadingBuildings,
           this.errorText,
           this.visibleBuildingList().length,
-        ) === 'empty' && this.noBuildingTip().length > 0) {
+        ) === 'empty' && this.errorText.length === 0 && this.noBuildingTip().length > 0) {
           ListItem() {
             this.MessageTip(this.noBuildingTip())
           }
@@ -623,5 +472,9 @@ export default struct FreeClassroomPage {
     .width('100%')
     .height('100%')
     .backgroundColor('#F7F7F7')
+    .onVisibleAreaChange([0], (_expanding: boolean, ratio: number) => {
+      if (ratio <= 0 && this.pageVisible) this.onPageHide();
+      else if (ratio > 0 && !this.pageVisible) this.onPageShow();
+    })
   }
 }

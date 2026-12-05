@@ -3,6 +3,7 @@ import type { LexueCalendarEvent } from '../lexue/LexueCalendarParser';
 export type DdlSource = 'lexue' | 'manual';
 
 export interface DdlItem {
+  owner?: string;
   uid: string;
   source: DdlSource;
   title: string;
@@ -99,7 +100,7 @@ export function mergeLexueEventsWithDdlItems(
   incomingEvents: LexueCalendarEvent[],
   updatedAt: number,
 ): DdlItem[] {
-  const doneByUid: Record<string, boolean> = {};
+  const doneByUid: Map<string, boolean> = new Map();
   const merged: DdlItem[] = [];
 
   for (let i = 0; i < existingItems.length; i++) {
@@ -107,7 +108,7 @@ export function mergeLexueEventsWithDdlItems(
     if (item.source === 'manual') {
       merged.push(item);
     } else {
-      doneByUid[item.uid] = item.done;
+      doneByUid.set(item.uid, item.done);
     }
   }
 
@@ -116,7 +117,7 @@ export function mergeLexueEventsWithDdlItems(
     if (!isDdlLikeLexueEvent(event)) {
       continue;
     }
-    const done = doneByUid[event.uid] === true;
+    const done = doneByUid.get(event.uid) === true;
     merged.push(buildDdlItemFromLexueEvent(event, done, updatedAt));
   }
 
@@ -186,6 +187,7 @@ export function formatDdlRemainText(deadlineMs: number, nowMs: number): string {
 
 function cloneDdlItem(item: DdlItem): DdlItem {
   return {
+    owner: item.owner,
     uid: item.uid,
     source: item.source,
     title: item.title,

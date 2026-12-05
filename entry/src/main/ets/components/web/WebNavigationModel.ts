@@ -34,9 +34,20 @@ export function webBackward(target: WebBackTarget): boolean {
 
 /** Owned by the page, in memory only. Never shared between separate browser pages. */
 export class WebNavigationState {
+  private account: string | null = null;
+  private logoutRevision: number = -1;
+  private hadToken: boolean = false;
   url: string = '';
   history: Uint8Array | null = null;
   scroll: WebScrollPosition = { x: 0, y: 0 };
+
+  bindSession(username: string, hasToken: boolean, revision: number): boolean {
+    const invalid = this.account !== null && (this.account !== username || this.logoutRevision !== revision ||
+      (this.hadToken && !hasToken));
+    if (invalid) this.clear();
+    this.account = username; this.hadToken = hasToken; this.logoutRevision = revision;
+    return invalid;
+  }
 
   recordUrl(url: string): void {
     if (!isHttpWebUrl(url)) return;

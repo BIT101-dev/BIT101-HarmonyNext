@@ -13,7 +13,8 @@ export default function abilityTest() {
       const mine = await driver.waitForComponent(ON.text('我'), 10000);
       expect(mine !== null).assertTrue();
       await mine!.click();
-      const settings = await driver.waitForComponent(ON.text('设置'), 10000);
+      const settings = await driver.waitForComponent(ON.id('me-settings'), 3000)
+        ?? await driver.waitForComponent(ON.text('设置'), 5000);
       expect(settings !== null).assertTrue();
       await settings!.click();
       expect(await driver.waitForComponent(ON.text('页面设置'), 5000) !== null).assertTrue();
@@ -28,6 +29,14 @@ export default function abilityTest() {
         expect(entry !== null).assertTrue();
         await entry!.click();
         expect(await driver.waitForComponent(ON.text(check[1]), 5000) !== null).assertTrue();
+        if (check[0] === '账号设置') {
+          const accounts = await driver.findComponent(ON.type('List'));
+          await accounts!.scrollToBottom(300);
+          expect(await driver.waitForComponent(ON.text('校园身份'), 5000) !== null).assertTrue();
+          expect(await driver.waitForComponent(ON.text('BIT101 社区'), 5000) !== null).assertTrue();
+          expect(await driver.waitForComponent(ON.text('乐学连接'), 5000) !== null).assertTrue();
+          expect(await driver.waitForComponent(ON.text('教务连接'), 5000) !== null).assertTrue();
+        }
         await driver.pressBack();
         expect(await driver.waitForComponent(ON.text('页面设置'), 5000) !== null).assertTrue();
       }
@@ -35,19 +44,32 @@ export default function abilityTest() {
       expect(await driver.waitForComponent(ON.text('我'), 5000) !== null).assertTrue();
     });
 
-    it('opens login without credentials and returns to the guest page', 0, async () => {
+    it('switches login paths without changing the existing session', 0, async () => {
       const driver = Driver.create();
-      const login = await driver.waitForComponent(ON.text('去登录'), 5000);
+      const login = await driver.waitForComponent(ON.text('登录管理'), 3000)
+        ?? await driver.waitForComponent(ON.text('去登录'), 5000);
       expect(login !== null).assertTrue();
       await login!.click();
-      expect(await driver.waitForComponent(ON.text('BIT101 登录（HarmonyOS NEXT）'), 5000) !== null).assertTrue();
+      expect(await driver.waitForComponent(ON.text('登录 BIT101'), 5000) !== null).assertTrue();
+      expect(await driver.waitForComponent(ON.text('校园账号'), 5000) !== null).assertTrue();
+      await (await driver.waitForComponent(ON.text('BIT101 密码'), 5000))!.click();
+      expect(await driver.waitForComponent(ON.text('BIT101 密码'), 5000) !== null).assertTrue();
+      expect(await driver.waitForComponent(ON.text('安全保存社区凭据用于续期（默认关闭）'), 5000) !== null).assertTrue();
+      expect(await driver.findComponent(ON.text('安全保存凭据用于会话恢复（默认关闭）'))).assertNull();
+      await (await driver.waitForComponent(ON.text('BIT101 统一认证'), 5000))!.click();
+      expect(await driver.waitForComponent(ON.text('仅连接 BIT101 社区，不会登录学校或修改已保存的学校凭据。'), 5000) !== null).assertTrue();
+      expect(await driver.findComponent(ON.text('安全保存社区凭据用于续期（默认关闭）'))).assertNull();
+      await (await driver.waitForComponent(ON.text('校园账号'), 5000))!.click();
+      expect(await driver.waitForComponent(ON.text('安全保存凭据用于会话恢复（默认关闭）'), 5000) !== null).assertTrue();
       await driver.pressBack();
-      expect(await driver.waitForComponent(ON.text('去登录'), 5000) !== null).assertTrue();
+      expect(await driver.waitForComponent(ON.text('我'), 5000) !== null).assertTrue();
     });
 
     it('updates every gallery switch immediately and retains values after reopening', 0, async () => {
       const driver = Driver.create();
-      await (await driver.waitForComponent(ON.text('设置'), 5000))!.click();
+      const settings = await driver.waitForComponent(ON.id('me-settings'), 3000)
+        ?? await driver.waitForComponent(ON.text('设置'), 5000);
+      await settings!.click();
       await (await driver.waitForComponent(ON.text('话廊设置'), 5000))!.click();
       expect(await driver.waitForComponent(ON.text('允许横向滑动'), 5000) !== null).assertTrue();
       const switches = await driver.findComponents(ON.type('Toggle'));

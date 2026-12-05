@@ -1,3 +1,12 @@
+import scheduleSyncTest from './ScheduleSync.test';
+import teachingCenterPoolTest from './TeachingCenterPool.test';
+import freeClassroomFlowTest from './FreeClassroomFlow.test';
+import freeClassroomProtocolTest from './FreeClassroomProtocol.test';
+import ddlDataTest from './DdlData.test';
+import teachingCenterRecoveryTest from './TeachingCenterRecovery.test';
+import teachingCenterScopeTest from './TeachingCenterScope.test';
+import teachingCenterTest from './TeachingCenter.test';
+import communityRequestTest from './CommunityRequest.test';
 import webLogoutTest from './WebLogout.test';
 import credentialTest from './Credential.test';
 import messageTest from './Message.test';
@@ -42,6 +51,15 @@ import themeSettingsTest from './ThemeSettings.test';
 import followListTest from './FollowList.test';
 
 export default function testsuite() {
+  teachingCenterPoolTest();
+  freeClassroomFlowTest();
+  freeClassroomProtocolTest();
+  ddlDataTest();
+  scheduleSyncTest();
+  teachingCenterRecoveryTest();
+  teachingCenterScopeTest();
+  teachingCenterTest();
+  communityRequestTest();
   galleryFilterTest();
   gallerySettingsTest();
   galleryCommentsTest();

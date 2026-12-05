@@ -26,7 +26,13 @@ import {
 @Component
 struct AccountPage {
   // --- 状态管理 ---
-  @State ifLogin: boolean = true;
+  @State ifLogin: boolean = false;
+  @State communityConnected: boolean = false;
+  @State schoolStatusText: string = '未检查';
+  @State communityStatusText: string = '未检查';
+  @State lexueStatusText: string = '未检查';
+  @State teachingCenterStatusText: string = '未检查';
+  @State loginDetail: string = '';
   @State loginStatusText: string = '未登录';
   @State checkingLogin: boolean = false;
   @State updatingUserInfo: boolean = false;
@@ -93,7 +99,7 @@ struct AccountPage {
       // 2. 内容列表
       List() {
         // --- Group 1: 个人信息 ---
-        if (this.ifLogin) {
+        if (this.communityConnected) {
           ListItem() {
             SettingsGroup({ title: "个人信息" }) {
               Column() {
@@ -154,12 +160,22 @@ struct AccountPage {
               // 1. 登录状态检查
               SettingItem({
                 title: "登录状态检查",
-                subTitle: "检查 BIT101、乐学和教务应用登录态。\n如果显示部分异常，考试或空教室可能需要重新登录后再刷新。",
+                subTitle: '分别检查社区和学校业务连接，业务暂不可用时保留校园身份。',
                 valueText: this.loginStatusText,
                 enable: !this.checkingLogin,
                 onItemClick: () => { this.handleCheckLogin() }
               })
 
+              SettingItem({ title: '校园身份', valueText: this.schoolStatusText, showArrow: false })
+              SettingItem({ title: 'BIT101 社区', valueText: this.communityStatusText, showArrow: false })
+              SettingItem({ title: '乐学连接', valueText: this.lexueStatusText, showArrow: false })
+              SettingItem({ title: '教务连接', valueText: this.teachingCenterStatusText, showArrow: false })
+              if (this.loginDetail) {
+                Text(this.loginDetail).fontSize(12).padding(16)
+                  .fontColor($r('sys.color.ohos_id_color_text_secondary'))
+              }
+              SettingItem({ title: '连接账号', subTitle: '连接校园账号或 BIT101 社区',
+                onItemClick: () => { this.openLogin(); } })
               Divider().color($r('sys.color.ohos_id_color_list_separator')).margin({ left: 16 })
 
               // 2. 退出登录 / 登录 / 重新登录
@@ -168,6 +184,10 @@ struct AccountPage {
                 subTitle: this.loginActionItem().subTitle,
                 onItemClick: () => { this.handleLoginAction() }
               })
+              if (this.ifLogin && this.loginStatusText === '部分异常') {
+                SettingItem({ title: '退出登录', subTitle: '清除校园和社区账号',
+                  onItemClick: () => { this.handleLogout(); } })
+              }
             }
           }
         }
@@ -205,11 +225,18 @@ struct AccountPage {
     try {
       const snapshot = await this.tokenStore.dumpSnapshot();
       const hasBit101Session: boolean = !!snapshot.bit101_fake_cookie;
-      this.ifLogin = !!snapshot.bit101_fake_cookie || !!snapshot.webvpn_cookie;
+      const verified = await this.tokenStore.isSchoolIdentityVerified();
+      this.communityConnected = hasBit101Session;
+      this.schoolStatusText = verified ? '已验证' : '未验证';
+      this.communityStatusText = hasBit101Session ? '已保存，待检查' : '未连接';
+      this.lexueStatusText = '未检查';
+      this.teachingCenterStatusText = '未检查';
+      this.loginDetail = '';
+      this.ifLogin = hasBit101Session || verified;
       this.loginStatusText = this.ifLogin ? '已登录' : '未登录';
       const userInfo = await this.tokenStore.getUserInfo<AccountDisplayUserInfo>();
-      const persistedUsername: string = await this.tokenStore.getUsername() ?? '';
-      const displayModel: AccountDisplayModel = buildAccountDisplayModel(this.currentUsername, userInfo, persistedUsername);
+      const persistedUsername: string = await this.tokenStore.getCommunityUsername() ?? '';
+      const displayModel: AccountDisplayModel = buildAccountDisplayModel('', userInfo, persistedUsername);
       this.sid = displayModel.sid;
       this.user = displayModel.user;
       this.userMotto = displayModel.motto;
@@ -351,12 +378,17 @@ struct AccountPage {
     try {
       const summary: LoginHealthSummary = await this.loginHealthService.checkLogin();
       this.ifLogin = summary.bit101.ok || summary.school.ok;
+      this.communityConnected = summary.bit101.ok;
+      this.schoolStatusText = summary.school.ok ? '已验证' : '未验证';
+      this.communityStatusText = summary.bit101.ok ? '已连接' : summary.bit101.message;
+      this.lexueStatusText = summary.lexue?.ok ? '已连接' : (summary.lexue?.message ?? '未检查');
+      this.teachingCenterStatusText = summary.jxzx.ok ? '已连接' : summary.jxzx.message;
+      this.loginDetail = summary.detail;
       this.loginStatusText = summary.statusText;
       uiShowToast(this.getUIContext(), { message: summary.toastText });
     } catch (error) {
-      this.ifLogin = false;
-      this.loginStatusText = '未登录';
-      uiShowToast(this.getUIContext(), { message: "登录状态检查失败" });
+      this.loginStatusText = '状态未知';
+      uiShowToast(this.getUIContext(), { message: '检查暂未完成，已保存账号保持不变' });
     } finally {
       this.checkingLogin = false;
     }
@@ -377,6 +409,10 @@ struct AccountPage {
       this.handleLogout();
       return;
     }
+    this.openLogin();
+  }
+
+  private openLogin(): void {
     uiPushUrl(this.getUIContext(), {
       url: 'pages/LoginPage',
       params: { redirect: 'pages/settings/AccountPage' },

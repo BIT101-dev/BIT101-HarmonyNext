@@ -23,6 +23,7 @@ export default struct MePage {
   private stopUnread: () => void = () => {};
   @State err: string = '';
   @State authed: boolean = false;
+  @State schoolUsername: string = '';
 
   // 用户信息 + UI 数据
   @State userInfo: UserInfoResponse | null = null;
@@ -79,6 +80,8 @@ export default struct MePage {
     this.hasMore = true;
 
     this.authed = await this.tokenStore.isLoggedInBit101();
+    this.schoolUsername = await this.tokenStore.isSchoolIdentityVerified()
+      ? await this.tokenStore.getUsername() ?? '' : '';
 
     if (!this.authed) {
       unreadStore.reset();
@@ -149,6 +152,7 @@ export default struct MePage {
     unreadStore.reset();
     await new LoginHealthService().clearLoginState();
     this.authed = false;
+    this.schoolUsername = '';
     this.userInfo = null;
     this.uiUser = null;
     this.posters = [];
@@ -210,6 +214,7 @@ export default struct MePage {
             .fillColor(this.navOpacity > 0.8 ? $r('sys.color.ohos_id_color_text_primary') : Color.White)
         }
         .width(32)
+        .id('me-settings')
         .height(32)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
@@ -273,6 +278,8 @@ export default struct MePage {
           .margin({ bottom: 16 })
           .onClick(() => { uiPushUrl(this.getUIContext(), { url: 'pages/MessagePage' }).catch(() => { uiShowToast(this.getUIContext(), { message: '无法打开消息，请重试' }); }); })
 
+        Button('登录管理').onClick(() => { this.gotoLogin(); })
+
         FollowInfo({
           followerNum: this.userInfo.follower_num,
           followingNum: this.userInfo.following_num,
@@ -316,14 +323,18 @@ export default struct MePage {
     // 2. 未登录：保留简单“游客 + 去登录”
     else if (!this.authed) {
       Column({ space: 12 }) {
-        Text('游客').fontSize(22).fontWeight(FontWeight.Bold)
-        Text('登录后可访问完整个人主页与动态')
+        Text(this.schoolUsername ? '校园账号已登录' : '游客').fontSize(22).fontWeight(FontWeight.Bold)
+        Text(this.schoolUsername ? 'BIT101 社区暂未连接，校园功能可继续使用' : '登录后可访问完整个人主页与动态')
           .fontSize(13)
           .fontColor($r('sys.color.ohos_id_color_text_secondary'))
 
         Button('去登录')
           .type(ButtonType.Capsule)
           .onClick(() => { this.gotoLogin() })
+
+        if (this.schoolUsername) {
+          Button('退出登录').onClick(() => { this.logout(); })
+        }
 
         Button('设置')
           .type(ButtonType.Capsule)

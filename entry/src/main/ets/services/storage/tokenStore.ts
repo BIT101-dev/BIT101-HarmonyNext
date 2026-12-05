@@ -1,11 +1,15 @@
+import { notifyCommunitySessionChanged } from '../auth/CommunitySessionEvents';
 // entry/src/main/ets/services/storage/tokenStore.ts
 // 持久化存储：BIT101 会话（fake_cookie）、WebVPN 会话（cookie）、业务 token 与用户信息
 // 依赖：@ohos.data.preferences
 
 import preferences from '@ohos.data.preferences';
+import { authenticationSession } from '../auth/AuthenticationSession';
 import { clearSavedCredentials } from './CredentialStorePlatform';
 import { drainAuthenticationRefresh } from '../../core/network/AuthRetryHook';
 import { guardAsyncStorage } from './storageGuard';
+import { CommunityRetryState, emptyCommunityRetryState, parseCommunityRetryState } from '../auth/CommunitySessionPolicy';
+import { Logger } from '../../utils/Logger';
 
 const PREF_FILE = 'bit101_prefs';
 
@@ -14,12 +18,15 @@ const KEY_TOKEN = 'access_token';
 // 用户信息（JSON 字符串）
 const KEY_USER = 'user_info';
 const KEY_USERNAME = 'current_username';
+const KEY_COMMUNITY_USERNAME = 'community_username';
 
 // BIT101 自身后台使用的会话 cookie
 const KEY_FAKE_COOKIE = 'bit101_fake_cookie';
 // 教务(WebVPN)使用的会话 cookie（只有 verify 成功后才写入）
 const KEY_WEBVPN_COOKIE = 'webvpn_cookie';
 const KEY_SCHOOL_MODE = 'school_login_mode';
+const KEY_SCHOOL_IDENTITY = 'school_identity_verified';
+const KEY_COMMUNITY_RETRY = 'community_retry_state_v1';
 
 export interface LoginSessionState {
   accessToken: string | null;
@@ -111,17 +118,95 @@ export class TokenStore {
 
   async saveUsername(username: string) {
     const pref = await this.getPref();
+    const previous = await pref.get(KEY_USERNAME, null);
+    authenticationSession.changed('school');
     await guardAsyncStorage('TokenStore.saveUsername', async () => {
       await pref.put(KEY_USERNAME, username.trim());
       await pref.flush();
     });
+    if (previous !== username.trim()) authenticationSession.identityChanged();
   }
 
   async getUsername(): Promise<string | null> {
+    if (authenticationSession.isLoggingOut()) return null;
     const pref = await this.getPref();
     return await guardAsyncStorage('TokenStore.getUsername', async () =>
       (await pref.get(KEY_USERNAME, null)) as (string | null),
     );
+  }
+
+  async getCommunityUsername(): Promise<string | null> {
+    const pref = await this.getPref();
+    const username = await guardAsyncStorage('TokenStore.getCommunityUsername', async () =>
+      (await pref.get(KEY_COMMUNITY_USERNAME, null)) as string | null,
+    );
+    // Legacy sessions authenticated both domains under current_username.
+    return username ?? (await this.isLoggedInBit101() ? await this.getUsername() : null);
+  }
+
+  async getCommunityRetryState(username: string): Promise<CommunityRetryState> {
+    const pref = await this.getPref();
+    const raw = await guardAsyncStorage('TokenStore.getCommunityRetryState', async () =>
+      await pref.get(KEY_COMMUNITY_RETRY, '') as string);
+    try {
+      const record = JSON.parse(raw) as { username: string; state: CommunityRetryState };
+      return record.username === username ? parseCommunityRetryState(JSON.stringify(record.state)) : emptyCommunityRetryState();
+    } catch (_) { return emptyCommunityRetryState(); }
+  }
+
+  async saveCommunityRetryState(username: string, state: CommunityRetryState): Promise<void> {
+    const pref = await this.getPref();
+    await guardAsyncStorage('TokenStore.saveCommunityRetryState', async () => {
+      await pref.put(KEY_COMMUNITY_RETRY, JSON.stringify({ username, state }));
+      await pref.flush();
+    });
+  }
+
+  async replaceCommunitySession(username: string | null, fakeCookie: string | null,
+    accessToken: string | null, userInfo: Object | null): Promise<void> {
+    const pref = await this.getPref();
+    authenticationSession.changed('community');
+    await guardAsyncStorage('TokenStore.replaceCommunitySession', async () => {
+      const values: Array<[string, string | null]> = [
+        [KEY_COMMUNITY_USERNAME, username], [KEY_FAKE_COOKIE, fakeCookie],
+        [KEY_TOKEN, accessToken], [KEY_USER, userInfo === null ? null : JSON.stringify(userInfo)],
+      ];
+      for (const [key, value] of values) {
+        if (!value) await pref.delete(key);
+        else await pref.put(key, value);
+      }
+      await pref.flush();
+    });
+    notifyCommunitySessionChanged();
+  }
+
+  async replaceSchoolSession(username: string | null, webvpnCookie: string | null,
+    mode: string | null, identityVerified: boolean = true): Promise<void> {
+    const pref = await this.getPref();
+    const previous = await pref.get(KEY_USERNAME, null);
+    authenticationSession.changed('school');
+    await guardAsyncStorage('TokenStore.replaceSchoolSession', async () => {
+      const values: Array<[string, string | null]> = [
+        [KEY_USERNAME, username], [KEY_WEBVPN_COOKIE, webvpnCookie], [KEY_SCHOOL_MODE, mode],
+      ];
+      for (const [key, value] of values) {
+        if (!value) await pref.delete(key);
+        else await pref.put(key, value);
+      }
+      await pref.put(KEY_SCHOOL_IDENTITY, identityVerified && !!username);
+      await pref.flush();
+    });
+    if (previous !== username) authenticationSession.identityChanged();
+  }
+
+  async isSchoolIdentityVerified(): Promise<boolean> {
+    const pref = await this.getPref();
+    const explicit = await guardAsyncStorage('TokenStore.isSchoolIdentityVerified', async () =>
+      await pref.get(KEY_SCHOOL_IDENTITY, false) as boolean,
+    );
+    if (await pref.has(KEY_SCHOOL_IDENTITY)) return explicit && !!(await this.getUsername());
+    // Older coordinators wrote both the mode and username only after school success.
+    return !!(await this.getUsername()) && !!(await this.getSchoolLoginMode());
   }
 
   async getLoginSessionState(): Promise<LoginSessionState> {
@@ -141,6 +226,8 @@ export class TokenStore {
 
   async replaceLoginSession(state: LoginSessionState): Promise<void> {
     const pref = await this.getPref();
+    authenticationSession.changed('community');
+    authenticationSession.changed('school');
     await guardAsyncStorage('TokenStore.replaceLoginSession', async () => {
       const userInfo: string | null = state.userInfo === null ? null : JSON.stringify(state.userInfo);
       const values: Array<[string, string | null]> = [
@@ -159,10 +246,12 @@ export class TokenStore {
       }
       await pref.flush();
     });
+    notifyCommunitySessionChanged();
   }
 
   async saveSchoolLoginMode(mode: string): Promise<void> {
     const pref = await this.getPref();
+    authenticationSession.changed('school');
     await guardAsyncStorage('TokenStore.saveSchoolLoginMode', async () => {
       await pref.put(KEY_SCHOOL_MODE, mode);
       await pref.flush();
@@ -178,19 +267,25 @@ export class TokenStore {
 
   async clearBit101Session(): Promise<void> {
     const pref = await this.getPref();
+    authenticationSession.changed('community');
     await guardAsyncStorage('TokenStore.clearBit101Session', async () => {
       await pref.delete(KEY_TOKEN);
       await pref.delete(KEY_USER);
       await pref.delete(KEY_FAKE_COOKIE);
+      // Expired tokens do not revoke the account or its renewal schedule.
+      // Explicit logout clears the username and both credential stores in clear().
       await pref.flush();
     });
+    notifyCommunitySessionChanged();
   }
 
   async clearSchoolSession(): Promise<void> {
     const pref = await this.getPref();
+    authenticationSession.changed('school');
     await guardAsyncStorage('TokenStore.clearSchoolSession', async () => {
       await pref.delete(KEY_WEBVPN_COOKIE);
       await pref.delete(KEY_SCHOOL_MODE);
+      await pref.delete(KEY_SCHOOL_IDENTITY);
       await pref.flush();
     });
   }
@@ -198,10 +293,12 @@ export class TokenStore {
   // ---------- BIT101 fake_cookie ----------
   async saveFakeCookie(v: string) {
     const pref = await this.getPref();
+    authenticationSession.changed('community');
     await guardAsyncStorage('TokenStore.saveFakeCookie', async () => {
       await pref.put(KEY_FAKE_COOKIE, v);
       await pref.flush();
     });
+    notifyCommunitySessionChanged();
   }
 
   async getFakeCookie(): Promise<string | null> {
@@ -214,6 +311,7 @@ export class TokenStore {
   // ---------- WebVPN cookie ----------
   async saveWebvpnCookie(v: string) {
     const pref = await this.getPref();
+    authenticationSession.changed('school');
     await guardAsyncStorage('TokenStore.saveWebvpnCookie', async () => {
       await pref.put(KEY_WEBVPN_COOKIE, v);
       await pref.flush();
@@ -241,19 +339,27 @@ export class TokenStore {
   /**
    * 清空所有会话信息（登出）
    */
-  async clear() {
-    await drainAuthenticationRefresh();
-    await clearSavedCredentials();
+  async clear(refreshAlreadyDrained: boolean = false) {
+    if (!refreshAlreadyDrained) await drainAuthenticationRefresh();
     const pref = await this.getPref();
+    authenticationSession.changed('community');
+    authenticationSession.changed('school');
     await guardAsyncStorage('TokenStore.clear', async () => {
       await pref.delete(KEY_TOKEN);
       await pref.delete(KEY_USER);
       await pref.delete(KEY_USERNAME);
+      await pref.delete(KEY_COMMUNITY_USERNAME);
       await pref.delete(KEY_FAKE_COOKIE);
+      await pref.delete(KEY_COMMUNITY_RETRY);
       await pref.delete(KEY_WEBVPN_COOKIE);
       await pref.delete(KEY_SCHOOL_MODE);
+      await pref.delete(KEY_SCHOOL_IDENTITY);
       await pref.flush();
     });
+    notifyCommunitySessionChanged();
+    authenticationSession.identityChanged();
+    try { await clearSavedCredentials(); }
+    catch (error) { new Logger('TokenStore').warn('Credential cleanup failed after identity revocation', error); }
   }
 
   /**

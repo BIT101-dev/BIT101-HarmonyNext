@@ -1,3 +1,8 @@
+import { ScheduleLocalStore } from '../schoolSchedule/ScheduleLocalStore';
+import { createDdlDataRepository } from '../storage/DdlDataPlatform';
+import { publishScheduleWidgets } from '../schoolSchedule/ScheduleWidgetPublisher';
+import { TeachingCenterOperationError } from '../school/TeachingCenterRecovery';
+import { TeachingCenterError } from '../school/TeachingCenterResponse';
 import { ApiError, HttpClient } from '../../core/network/httpClient';
 import { Logger } from '../../utils/Logger';
 import { createBitSsoSessionAuto } from '../lexue/BitSsoAuto';
@@ -7,10 +12,12 @@ import type { SchoolLoginMode } from '../school/SchoolAuthTypes';
 import { LexueCookieStore } from '../storage/LexueCookieStore';
 import { SchoolCookieStore } from '../storage/SchoolCookieStore';
 import { TokenStore } from '../storage/tokenStore';
-import { classifyAuthFailure } from './AuthFailure';
+import { AuthFlowError, classifyAuthFailure } from './AuthFailure';
 import { clearWebLoginData } from './WebLogout';
 import { refreshSavedLogin } from './AutomaticLogin';
 import { RefreshResult } from './LoginRefreshCoordinator';
+import { authenticationSession } from './AuthenticationSession';
+import { drainAuthenticationRefresh } from '../../core/network/AuthRetryHook';
 
 const WEBVPN_LEXUE_BASE =
   'https://webvpn.bit.edu.cn/https/77726476706e69737468656265737421fcf25989227e6a596a468ca88d1b203b';
@@ -31,10 +38,18 @@ export interface LoginHealthSummary {
   bit101: LoginDomainHealth;
   school: LoginDomainHealth;
   jxzx: LoginDomainHealth;
+  lexue?: LoginDomainHealth;
 }
 
 export interface LoginHealthCheckOptions {
   clearWhenInvalid?: boolean;
+}
+
+interface HealthCheckOperation {
+  revision: number;
+  communityVersion: number;
+  schoolVersion: number;
+  result: Promise<LoginHealthSummary>;
 }
 
 function domainStatus(health: LoginDomainHealth): LoginHealthStatus {
@@ -51,28 +66,31 @@ export type LoginHealthRequirement = 'all' | 'core' | 'jxzx';
 
 function canRetryForRequirement(summary: LoginHealthSummary, requirement: LoginHealthRequirement): boolean {
   if (requirement === 'core') {
-    return summary.bit101.ok && summary.school.ok;
+    return summary.school.ok && (summary.lexue?.ok ?? true);
   }
   if (requirement === 'jxzx') {
-    return summary.bit101.ok && summary.school.ok && summary.jxzx.ok;
+    return summary.school.ok && summary.jxzx.ok;
   }
   return summary.ok;
 }
 
 function failureMessageForRequirement(summary: LoginHealthSummary, requirement: LoginHealthRequirement): string {
   if (
-    domainStatus(summary.bit101) === 'unknown' ||
-    domainStatus(summary.bit101) === 'degraded' ||
+    (requirement === 'all' && (domainStatus(summary.bit101) === 'unknown' ||
+      domainStatus(summary.bit101) === 'degraded')) ||
     domainStatus(summary.school) === 'unknown' ||
     domainStatus(summary.school) === 'degraded'
   ) {
     return '网络异常，登录状态暂时无法确认';
   }
-  if (requirement === 'jxzx' && summary.bit101.ok && summary.school.ok && !summary.jxzx.ok) {
+  if (requirement === 'jxzx' && summary.school.ok && !summary.jxzx.ok) {
     return '教务应用登录态不可用，请重新登录后再试';
   }
-  if (requirement === 'core' && (!summary.bit101.ok || !summary.school.ok)) {
+  if (requirement === 'core' && !summary.school.ok) {
     return '学校登录态不可用，请重新登录后再试';
+  }
+  if (requirement === 'core' && summary.lexue && !summary.lexue.ok) {
+    return '乐学暂不可用，校园身份已保留，请稍后重试';
   }
   return 'check login failed';
 }
@@ -85,11 +103,17 @@ export async function doOperationRequiresLogin<T>(
 ): Promise<T> {
   try {
     return await operation();
-  } catch (_) {
+  } catch (error) {
+    if (error instanceof TeachingCenterOperationError) throw error;
+    if (error instanceof AuthFlowError) throw error;
+    // Recognized teaching-center business/permission/format errors retain their
+    // cause and cache; health checks cannot repair them by authenticating again.
+    if (error instanceof TeachingCenterError && error.kind !== 'session_expired') throw error;
     let summary: LoginHealthSummary = await checkLogin();
     if (!canRetryForRequirement(summary, requirement) &&
-      (summary.bit101.status === 'invalid' || summary.school.status === 'invalid' ||
-        (requirement !== 'core' && summary.jxzx.status === 'invalid'))) {
+      ((requirement === 'all' && summary.bit101.status === 'invalid') || summary.school.status === 'invalid' ||
+        (requirement !== 'core' && summary.jxzx.status === 'invalid') ||
+        (requirement === 'core' && summary.lexue?.status === 'invalid'))) {
       if (await refresh() === 'SUCCESS') summary = await checkLogin();
     }
     if (!canRetryForRequirement(summary, requirement)) {
@@ -103,13 +127,14 @@ export function buildLoginHealthSummary(
   bit101: LoginDomainHealth,
   school: LoginDomainHealth,
   jxzx?: LoginDomainHealth,
+  lexue?: LoginDomainHealth,
 ): LoginHealthSummary {
   const jxzxHealth: LoginDomainHealth = jxzx ?? {
     ok: true,
     message: '教务应用登录态有效',
   };
-  const ok: boolean = bit101.ok && school.ok && jxzxHealth.ok;
-  const coreOk: boolean = bit101.ok && school.ok;
+  const ok: boolean = bit101.ok && school.ok && jxzxHealth.ok && (lexue?.ok ?? true);
+  const anyConnected: boolean = bit101.ok || school.ok;
   const coreUnknown: boolean =
     domainStatus(bit101) === 'unknown' ||
     domainStatus(bit101) === 'degraded' ||
@@ -126,26 +151,27 @@ export function buildLoginHealthSummary(
   if (!jxzxHealth.ok && jxzxHealth.message.length > 0) {
     detailParts.push(jxzxHealth.message);
   }
+  if (lexue && !lexue.ok && lexue.message) detailParts.push(lexue.message);
 
   return {
     ok,
-    statusText: ok ? '已登录' : (coreUnknown ? '状态未知' : (coreOk ? '部分异常' : '未登录')),
+    statusText: ok ? '已登录' : (anyConnected ? '部分异常' : (coreUnknown ? '状态未知' : '未登录')),
     toastText: ok
       ? '登录状态检查成功'
       : (
-        coreUnknown
-          ? '网络异常，登录状态未改变'
-          : (coreOk ? '部分登录态异常，请重新登录后再试考试/空教室' : '登录状态检查失败')
+        anyConnected ? '已保留已连接账号，其他服务可稍后重试'
+          : (coreUnknown ? '网络异常，登录状态未改变' : '登录状态检查失败')
       ),
     detail: detailParts.join('；'),
     bit101,
     school,
     jxzx: jxzxHealth,
+    lexue,
   };
 }
 
 export class LoginHealthService {
-  private static inFlight: Promise<LoginHealthSummary> | null = null;
+  private static inFlight: HealthCheckOperation | null = null;
   private readonly logger = new Logger('LoginHealthService');
   private readonly store = new TokenStore();
   private readonly http: HttpClient;
@@ -158,13 +184,22 @@ export class LoginHealthService {
   }
 
   async checkLogin(options?: LoginHealthCheckOptions): Promise<LoginHealthSummary> {
-    if (LoginHealthService.inFlight === null) {
-      LoginHealthService.inFlight = this.performHealthCheck();
-    }
-    const operation: Promise<LoginHealthSummary> = LoginHealthService.inFlight;
+    // Capture only after a pending session commit has finished. The queue is
+    // released before waiting for network checks or a potential renewal.
+    const operation = await authenticationSession.serialize(async (): Promise<HealthCheckOperation> => {
+      const revision = authenticationSession.current();
+      const communityVersion = authenticationSession.domainVersion('community');
+      const schoolVersion = authenticationSession.domainVersion('school');
+      const previous = LoginHealthService.inFlight;
+      if (!previous || previous.revision !== revision || previous.communityVersion !== communityVersion ||
+        previous.schoolVersion !== schoolVersion) {
+        LoginHealthService.inFlight = { revision, communityVersion, schoolVersion, result: this.performHealthCheck() };
+      }
+      return LoginHealthService.inFlight!;
+    });
     let summary: LoginHealthSummary;
     try {
-      summary = await operation;
+      summary = await operation.result;
     } finally {
       if (LoginHealthService.inFlight === operation) {
         LoginHealthService.inFlight = null;
@@ -172,43 +207,81 @@ export class LoginHealthService {
     }
 
     if (options?.clearWhenInvalid !== false) {
-      await this.clearExplicitlyInvalidDomains(summary);
+      await authenticationSession.serialize(async () => {
+        if (operation.revision !== authenticationSession.current()) return;
+        await this.clearExplicitlyInvalidDomains(summary, operation.communityVersion, operation.schoolVersion);
+      });
     }
     return summary;
   }
 
-  private async performHealthCheck(): Promise<LoginHealthSummary> {
+  protected async performHealthCheck(): Promise<LoginHealthSummary> {
     const bit101: LoginDomainHealth = await this.checkBit101Login();
-    const school: LoginDomainHealth = await this.checkSchoolLogin();
+    const verified = await this.store.isSchoolIdentityVerified();
+    const school: LoginDomainHealth = { ok: verified, status: verified ? 'valid' : 'invalid',
+      message: verified ? '校园身份已验证' : '校园身份未验证，请登录校园账号' };
+    const lexue = await this.checkLexueLogin();
     const jxzx: LoginDomainHealth = await this.checkJxzxLogin();
-    return buildLoginHealthSummary(bit101, school, jxzx);
+    return buildLoginHealthSummary(bit101, school, jxzx, lexue);
   }
 
   async clearLoginState(): Promise<void> {
-    await this.store.clear();
-    await new LexueCookieStore('inner').clearCookieDump();
-    await new LexueCookieStore('webvpn').clearCookieDump();
-    await new SchoolCookieStore('inner').clearCookieDump();
-    await new SchoolCookieStore('webvpn').clearCookieDump();
-    await clearWebLoginData();
+    authenticationSession.beginLogout();
+    try {
+      await drainAuthenticationRefresh();
+      await authenticationSession.serialize(async () => {
+        try {
+          await this.store.clear(true);
+          AppStorage.setOrCreate('course_schedule_current_term', '');
+          AppStorage.setOrCreate('course_schedule_first_day_iso', '');
+          const filesDir = AppStorage.get<string>('filesDir');
+          if (filesDir) {
+            try { new ScheduleLocalStore({ filesDir }).clearSchoolSnapshot(); }
+            catch (error) { this.logger.warn('School schedule cleanup deferred; owner checks remain active', error); }
+          }
+          const cleanup: Array<() => Promise<void>> = [
+            async () => { await createDdlDataRepository().clearImportedWhileLocked(); },
+            async () => { await new LexueCookieStore('inner').clearCookieDump(); },
+            async () => { await new LexueCookieStore('webvpn').clearCookieDump(); },
+            async () => { await new SchoolCookieStore('inner').clearCookieDump(); },
+            async () => { await new SchoolCookieStore('webvpn').clearCookieDump(); },
+            async () => { await clearWebLoginData(); },
+          ];
+          for (const clear of cleanup) {
+            try { await clear(); }
+            catch (error) { this.logger.warn('Session cleanup failed after identity revocation', error); }
+          }
+        } finally { authenticationSession.invalidate(); }
+      });
+    } finally { authenticationSession.endLogout(); }
+    const filesDir = AppStorage.get<string>('filesDir');
+    if (filesDir) await publishScheduleWidgets(filesDir);
   }
 
-  private async clearExplicitlyInvalidDomains(summary: LoginHealthSummary): Promise<void> {
-    if (shouldClearLoginDomain(summary.bit101)) {
-      await this.store.clearBit101Session();
+  private async clearExplicitlyInvalidDomains(summary: LoginHealthSummary, communityVersion: number, schoolVersion: number): Promise<void> {
+    if (shouldClearLoginDomain(summary.bit101) && communityVersion === authenticationSession.domainVersion('community')) {
+      await this.clearCommunitySession();
     }
-    if (shouldClearLoginDomain(summary.school)) {
-      await this.store.clearSchoolSession();
-      await new LexueCookieStore('inner').clearCookieDump();
-      await new LexueCookieStore('webvpn').clearCookieDump();
+    if (schoolVersion !== authenticationSession.domainVersion('school')) return;
+    // Business availability must not revoke a previously verified identity.
+    if (summary.lexue && shouldClearLoginDomain(summary.lexue)) {
+      await this.clearLexueSession();
     }
     if (
-      shouldClearLoginDomain(summary.school) ||
       shouldClearLoginDomain(summary.jxzx)
     ) {
-      await new SchoolCookieStore('inner').clearCookieDump();
-      await new SchoolCookieStore('webvpn').clearCookieDump();
+      await this.clearTeachingSession();
     }
+  }
+
+  protected async clearCommunitySession(): Promise<void> { await this.store.clearBit101Session(); }
+  protected async clearLexueSession(): Promise<void> {
+    await new LexueCookieStore('inner').clearCookieDump();
+    await new LexueCookieStore('webvpn').clearCookieDump();
+  }
+  protected async clearTeachingSession(): Promise<void> {
+    await new SchoolCookieStore('inner').clearCookieDump();
+    await new SchoolCookieStore('webvpn').clearCookieDump();
   }
 
   private async checkBit101Login(): Promise<LoginDomainHealth> {
@@ -252,7 +325,7 @@ export class LoginHealthService {
     }
   }
 
-  private async checkSchoolLogin(): Promise<LoginDomainHealth> {
+  private async checkLexueLogin(): Promise<LoginDomainHealth> {
     try {
       const session = await createBitSsoSessionAuto({
         debug: false,
@@ -263,7 +336,7 @@ export class LoginHealthService {
         return {
           ok: false,
           status: 'invalid',
-          message: '学校登录态不可用',
+          message: '乐学未连接，请重试校园连接',
         };
       }
       await session.sso.restoreFromStorage();
@@ -272,21 +345,21 @@ export class LoginHealthService {
         return {
           ok: false,
           status: 'unknown',
-          message: '学校登录态暂时无法确认',
+          message: '乐学状态暂时无法确认，校园身份保留',
         };
       }
 
       return {
         ok: true,
         status: 'valid',
-        message: '学校登录态有效',
+        message: '乐学连接有效',
       };
     } catch (error) {
       this.logger.warn('school login health check failed', error);
       return {
         ok: false,
         status: 'unknown',
-        message: '学校登录态暂时无法确认',
+        message: '乐学状态暂时无法确认，校园身份保留',
       };
     }
   }
@@ -325,6 +398,9 @@ export class LoginHealthService {
       };
     } catch (error) {
       this.logger.warn('JXZX login health check failed', error);
+      if (error instanceof TeachingCenterError) {
+        return { ok: false, status: error.kind === 'session_expired' ? 'invalid' : 'degraded', message: error.message };
+      }
       return {
         ok: false,
         status: 'unknown',

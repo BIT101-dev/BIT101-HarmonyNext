@@ -1,22 +1,20 @@
-import { FormExtensionAbility, formBindingData, formInfo, formProvider } from '@kit.FormKit';
+import { FormExtensionAbility, formBindingData, formInfo } from '@kit.FormKit';
 import { Want } from '@kit.AbilityKit';
 import { Logger } from '../utils/Logger';
-import { ScheduleWidgetPayload } from '../services/schoolSchedule/ScheduleWidgetModel';
-import { loadScheduleWidgetPayload, registerScheduleWidget } from '../services/schoolSchedule/ScheduleWidgetPublisher';
+import { publishScheduleWidgets, registerScheduleWidget } from '../services/schoolSchedule/ScheduleWidgetPublisher';
+import { buildScheduleWidgetPayload } from '../services/schoolSchedule/ScheduleWidgetModel';
+import { TokenStore } from '../services/storage/tokenStore';
 
 export default class EntryFormAbility extends FormExtensionAbility {
   private logger: Logger = new Logger('EntryFormAbility');
 
-  private buildPayload(): ScheduleWidgetPayload {
-    return loadScheduleWidgetPayload(this.context.filesDir);
-  }
-
   onAddForm(want: Want): formBindingData.FormBindingData {
-    const payload = this.buildPayload();
+    // The synchronous preview cannot await persisted identity; show an empty deck until checked.
+    const payload = buildScheduleWidgetPayload([], null, [], new Date());
     const formId = String(want.parameters?.[formInfo.FormParam.IDENTITY_KEY] || '');
     if (formId) {
       registerScheduleWidget(this.context.filesDir, formId);
-      this.scheduleRefresh(formId, payload.refreshMinutes);
+      this.onUpdateForm(formId);
     }
     this.logger.info('[FORM] added, cards=', payload.deck.cards.length, 'focus=', payload.deck.focusIndex);
     return formBindingData.createFormBindingData(payload);
@@ -25,10 +23,8 @@ export default class EntryFormAbility extends FormExtensionAbility {
   async onUpdateForm(formId: string): Promise<void> {
     try {
       registerScheduleWidget(this.context.filesDir, formId);
-      const payload = this.buildPayload();
-      await formProvider.updateForm(formId, formBindingData.createFormBindingData(payload));
-      await this.scheduleRefresh(formId, payload.refreshMinutes);
-      this.logger.info('[FORM] updated, cards=', payload.deck.cards.length, 'focus=', payload.deck.focusIndex);
+      TokenStore.setAbilityContext(this.context);
+      await publishScheduleWidgets(this.context.filesDir, undefined, formId);
     } catch (error) {
       this.logger.error('[FORM] update failed:', error);
     }
@@ -36,14 +32,6 @@ export default class EntryFormAbility extends FormExtensionAbility {
 
   async onFormEvent(formId: string, _message: string): Promise<void> {
     await this.onUpdateForm(formId);
-  }
-
-  private async scheduleRefresh(formId: string, minutes: number): Promise<void> {
-    try {
-      await formProvider.setFormNextRefreshTime(formId, minutes);
-    } catch (error) {
-      this.logger.warn('[FORM] using periodic refresh:', error);
-    }
   }
 
   onAcquireFormState(): formInfo.FormState {

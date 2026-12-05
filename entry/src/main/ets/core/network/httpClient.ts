@@ -1,7 +1,8 @@
 // entry/src/main/ets/core/network/httpClient.ts
 import http from '@ohos.net.http';
 import { guardAsyncStorage } from '../../services/storage/storageGuard';
-import { refreshRejectedCookie } from './AuthRetryHook';
+import { captureCommunityRequest, refreshRejectedCookie } from './AuthRetryHook';
+import { authenticationSession } from '../../services/auth/AuthenticationSession';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
@@ -26,7 +27,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
-    public readonly bodyText?: string
+    public readonly bodyText?: string,
+    public readonly retryAfter?: string
   ) {
     super(message);
     this.name = 'ApiError';
@@ -45,19 +47,20 @@ export class HttpClient {
   }
 
   async request<T = unknown>(req: HttpRequest): Promise<HttpResponse<T>> {
-    try { return await this.requestOnce<T>(req); }
+    const request: HttpRequest = { ...req, headers: { ...this.defaultHeaders, ...req.headers } };
+    const snapshot = await captureCommunityRequest(this.buildUrl(request.url), request.headers?.['fake-cookie']);
+    try { return await this.requestOnce<T>(request); }
     catch (error) {
-      const url = this.buildUrl(req.url);
       if (!(error instanceof ApiError) || error.status !== 401 ||
-        !url.startsWith('https://bit101.flwfdd.xyz/') || !req.headers?.['fake-cookie']) throw error;
-      const cookie = await refreshRejectedCookie();
-      if (!cookie) throw error;
-      const retry: HttpRequest = { ...req, headers: { ...req.headers, 'fake-cookie': cookie } };
+        !snapshot) throw error;
+      const cookie = await refreshRejectedCookie(snapshot);
+      if (!cookie || snapshot.revision !== authenticationSession.current()) throw error;
+      const retry: HttpRequest = { ...request, headers: { ...request.headers, 'fake-cookie': cookie } };
       return await this.requestOnce<T>(retry);
     }
   }
 
-  private async requestOnce<T>(req: HttpRequest): Promise<HttpResponse<T>> {
+  protected async requestOnce<T>(req: HttpRequest): Promise<HttpResponse<T>> {
     const url = this.buildUrl(req.url);
     const method = (req.method || 'GET') as http.RequestMethod;
 
@@ -103,7 +106,9 @@ export class HttpClient {
       }
 
       if (status < 200 || status >= 300) {
-        throw new ApiError(`HTTP ${status}`, status, text);
+        const retryHeader = headersNorm['retry-after'];
+        throw new ApiError(`HTTP ${status}`, status, text,
+          typeof retryHeader === 'string' ? retryHeader : retryHeader?.[0]);
       }
 
       return { status, headers: headersNorm, text, data };

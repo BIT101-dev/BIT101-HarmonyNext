@@ -193,7 +193,7 @@ function enrichedExamName(
   return exam.name;
 }
 
-function enrichExamNamesWithCourses(
+export function enrichExamNamesWithCourses(
   exams: ExamScheduleItem[],
   courses: CourseScheduleItem[],
   term: string,

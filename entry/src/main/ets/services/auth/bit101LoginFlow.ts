@@ -4,6 +4,8 @@ export interface Bit101LoginFlowParams {
   sid: string;
   password: string;
   captcha?: string;
+  passwordIsDigest?: boolean;
+  isActive?: () => boolean;
 }
 
 export interface Bit101LoginFlowAuth {
@@ -30,12 +32,15 @@ export async function loginBit101AndVerifyWebvpn(
     sid: params.sid.trim(),
     password: params.password,
     captcha: params.captcha,
+    isActive: params.isActive,
   };
+  if (params.isActive && !params.isActive()) throw new Error('Authentication no longer active');
 
   const webvpn = persist
     ? await auth.loginViaWebVpnVerify(normalized)
     : await auth.loginViaWebVpnVerifyStaged(normalized);
   if (!webvpn.ok) return { fakeCookie: '', webvpn, ok: false };
+  if (params.isActive && !params.isActive()) throw new Error('Authentication no longer active');
   const fakeCookie = persist
     ? await auth.registerBit101(normalized, webvpn)
     : await auth.registerBit101Staged(normalized, webvpn);

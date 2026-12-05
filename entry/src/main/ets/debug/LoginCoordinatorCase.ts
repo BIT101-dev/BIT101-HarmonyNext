@@ -53,9 +53,9 @@ export class LoginCoordinatorCase extends DebugCase {
       'syncedCalendarCount =',
       result.syncedCalendarCount,
       'bit101WebvpnOk =',
-      result.bit101.webvpn.ok,
+      result.bit101?.webvpn.ok ?? false,
       'bit101WebvpnStatus =',
-      result.bit101.webvpn.status,
+      result.bit101?.webvpn.status ?? 0,
     );
 
     this.assertTrue(result.bit101Ok, 'BIT101 login should succeed');

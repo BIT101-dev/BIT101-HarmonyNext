@@ -28,6 +28,31 @@ import {
 
 export default function loginHealthTest() {
   describe('Login health service', () => {
+    it('reports business failure independently from verified school identity', 0, () => {
+      const summary = buildLoginHealthSummary(
+        { ok: false, status: 'invalid', message: '社区未连接' },
+        { ok: true, status: 'valid', message: '校园身份已验证' },
+        { ok: false, status: 'degraded', message: '教务暂不可用' },
+        { ok: false, status: 'unknown', message: '乐学暂不可用' });
+      expect(summary.school.ok).assertTrue();
+      expect(summary.lexue?.ok).assertFalse();
+      expect(summary.statusText).assertEqual('部分异常');
+      expect(summary.detail).assertContain('乐学暂不可用');
+      expect(shouldClearLoginDomain(summary.school)).assertFalse();
+    });
+    it('school retry does not require a community session or refresh it', 0, async () => {
+      let calls = 0; let refreshes = 0;
+      const result = await doOperationRequiresLogin(async () => {
+        calls++; if (calls === 1) throw new Error('temporary'); return 'ok';
+      }, async () => buildLoginHealthSummary(
+        { ok: false, status: 'invalid', message: '' },
+        { ok: true, status: 'valid', message: '' },
+        { ok: true, status: 'valid', message: '' }), 'jxzx',
+      async () => { refreshes++; return 'SUCCESS'; });
+      expect(result).assertEqual('ok');
+      expect(calls).assertEqual(2);
+      expect(refreshes).assertEqual(0);
+    });
     it('restores explicit school expiry then retries the operation once', 0, async () => {
       let calls = 0; let checks = 0; let refreshes = 0;
       const result = await doOperationRequiresLogin<string>(async () => {
@@ -70,8 +95,8 @@ export default function loginHealthTest() {
       );
 
       expect(summary.ok).assertFalse();
-      expect(summary.statusText).assertEqual('状态未知');
-      expect(summary.toastText).assertEqual('网络异常，登录状态未改变');
+      expect(summary.statusText).assertEqual('部分异常');
+      expect(summary.toastText).assertEqual('已保留已连接账号，其他服务可稍后重试');
       expect(shouldClearLoginDomain(summary.bit101)).assertFalse();
       expect(shouldClearLoginDomain({
         ok: false,
@@ -115,8 +140,8 @@ export default function loginHealthTest() {
       const summary: LoginHealthSummary = buildLoginHealthSummary(bit101, school);
 
       expect(summary.ok).assertFalse();
-      expect(summary.statusText).assertEqual('未登录');
-      expect(summary.toastText).assertEqual('登录状态检查失败');
+      expect(summary.statusText).assertEqual('部分异常');
+      expect(summary.toastText).assertEqual('已保留已连接账号，其他服务可稍后重试');
       expect(summary.detail).assertEqual('BIT101 登录态不可用');
     });
 
@@ -133,8 +158,8 @@ export default function loginHealthTest() {
       const summary: LoginHealthSummary = buildLoginHealthSummary(bit101, school);
 
       expect(summary.ok).assertFalse();
-      expect(summary.statusText).assertEqual('未登录');
-      expect(summary.toastText).assertEqual('登录状态检查失败');
+      expect(summary.statusText).assertEqual('部分异常');
+      expect(summary.toastText).assertEqual('已保留已连接账号，其他服务可稍后重试');
       expect(summary.detail).assertEqual('学校登录态不可用');
     });
 
@@ -156,7 +181,7 @@ export default function loginHealthTest() {
 
       expect(summary.ok).assertFalse();
       expect(summary.statusText).assertEqual('部分异常');
-      expect(summary.toastText).assertEqual('部分登录态异常，请重新登录后再试考试/空教室');
+      expect(summary.toastText).assertEqual('已保留已连接账号，其他服务可稍后重试');
       expect(summary.detail).assertEqual('教务应用登录态不可用');
     });
 
@@ -348,8 +373,8 @@ export default function loginHealthTest() {
       const item: AccountLoginActionItem = buildAccountLoginActionItem(true, '部分异常');
 
       expect(item.kind).assertEqual('relogin');
-      expect(item.title).assertEqual('重新登录');
-      expect(item.subTitle).assertEqual('重新建立教务应用登录态，用于考试和空教室');
+      expect(item.title).assertEqual('登录管理');
+      expect(item.subTitle).assertEqual('分别连接校园与 BIT101，已连接账号会保留');
     });
 
     it('keeps logout action when account status is fully logged in', 0, () => {

@@ -123,8 +123,8 @@ export function buildAccountLoginActionItem(ifLogin: boolean, loginStatusText: s
   if (loginStatusText === '部分异常') {
     return {
       kind: 'relogin',
-      title: '重新登录',
-      subTitle: '重新建立教务应用登录态，用于考试和空教室',
+      title: '登录管理',
+      subTitle: '分别连接校园与 BIT101，已连接账号会保留',
     };
   }
 

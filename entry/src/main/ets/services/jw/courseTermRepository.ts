@@ -1,4 +1,10 @@
-import RcpSession, { RcpResponseData } from '../../core/network/rcpSession';
+import { TeachingCenterPool } from '../school/TeachingCenterPool';
+import { TeachingCenterRecovery, runTeachingCenterOperation } from '../school/TeachingCenterRecovery';
+import { SchoolServiceResolutionError } from '../school/SchoolAuthErrors';
+import { TeachingCenterScope, TeachingCenterIdentityReader } from '../school/TeachingCenterScope';
+import { teachingCenterJson, requireTeachingCenterRows, TeachingCenterError } from '../school/TeachingCenterResponse';
+import { prepareTeachingCenter } from '../school/TeachingCenterWarmup';
+import RcpSession from '../../core/network/rcpSession';
 import SimpleCookieJar, { CookieDump } from '../../core/network/cookieJar';
 import { Logger } from '../../utils/Logger';
 import { LexueCookieStore } from '../storage/LexueCookieStore';
@@ -51,25 +57,14 @@ export interface CourseTermRepositoryOptions {
   debug?: boolean;
   cookieDump?: CookieDump;
   timeoutMs?: number;
+  client?: RcpSession;
+  identityReader?: TeachingCenterIdentityReader;
+  recovery?: TeachingCenterRecovery | null;
+  teachingPool?: TeachingCenterPool;
+  cookieLoader?: (mode: SchoolLoginMode) => Promise<CookieDump | null>;
+  clientFactory?: (jar: SimpleCookieJar) => RcpSession;
 }
 
-function parseJson<T>(text: string, label: string): T {
-  try {
-    return JSON.parse(text) as T;
-  } catch (e) {
-    const preview = (text || '').replace(/\s+/g, ' ').slice(0, 220);
-    const html = /^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(text || '');
-    const suffix = html ? '; teaching-center session is not authenticated' : ` (${preview})`;
-    throw new Error(`${label} response is not JSON${suffix}: ${String(e)}`);
-  }
-}
-
-function assertOk(resp: RcpResponseData, label: string): void {
-  if (resp.statusCode < 200 || resp.statusCode >= 300) {
-    const preview = (resp.bodyText || '').replace(/\s+/g, ' ').slice(0, 180);
-    throw new Error(`${label} HTTP ${resp.statusCode}: ${preview}`);
-  }
-}
 
 function toFormUrlEncoded(fields: Record<string, string>): string {
   const keys = Object.keys(fields);
@@ -113,7 +108,7 @@ export function mapCurrentTermResponse(resp: CurrentTermApiResponse): string {
 }
 
 export function mapTermListResponse(resp: TermListApiResponse): string[] {
-  const rows = resp.datas?.xnxqcx?.rows || [];
+  const rows = requireTeachingCenterRows(resp.datas?.xnxqcx?.rows);
   const out: string[] = [];
   const seen: Record<string, boolean> = {};
   for (let i = 0; i < rows.length; i++) {
@@ -144,8 +139,12 @@ export class CourseTermRepository {
   private readonly debug: boolean;
   private readonly jar: SimpleCookieJar;
   private readonly client: RcpSession;
+  private readonly scope: TeachingCenterScope;
+  private readonly options: CourseTermRepositoryOptions;
 
   constructor(options?: CourseTermRepositoryOptions) {
+    this.options = options ?? {};
+    this.scope = new TeachingCenterScope(options?.identityReader, options?.teachingPool);
     this.mode = options?.mode || 'webvpn';
     const defaultBase = this.mode === 'inner' ? JXZXEHALLAPP_INNER_BASE : JXZXEHALLAPP_WEBVPN_BASE;
     this.baseUrl = (options?.baseUrl || defaultBase).replace(/\/+$/, '');
@@ -154,7 +153,7 @@ export class CourseTermRepository {
     if (options?.cookieDump) {
       this.jar.restoreFromDump(options.cookieDump);
     }
-    this.client = new RcpSession({
+    this.client = options?.clientFactory ? options.clientFactory(this.jar) : options?.client ?? new RcpSession({
       baseUrl: this.baseUrl,
       debug: this.debug,
       timeoutMs: options?.timeoutMs || 15000,
@@ -167,13 +166,15 @@ export class CourseTermRepository {
   }
 
   async restoreCookiesFromStorage(): Promise<void> {
+    if (this.options.cookieLoader) {
+      this.jar.restoreFromDump(await this.options.cookieLoader(this.mode) ?? []);
+      return;
+    }
     const schoolStore = new SchoolCookieStore(this.mode);
     const lexueStore = new LexueCookieStore('webvpn');
     const dump = await schoolStore.loadCookieDump() ?? (this.mode === 'webvpn' ? await lexueStore.loadCookieDump() : null);
-    if (dump) {
-      this.jar.restoreFromDump(dump);
-    }
-    if (this.mode === 'webvpn') {
+    this.jar.restoreFromDump(dump ?? []);
+    if (this.mode === 'webvpn' && (!dump || dump.length === 0)) {
       const header = await new TokenStore().getWebvpnCookie();
       this.jar.restoreFromCookieHeaderForHosts(header, [
         this.baseUrl + '/',
@@ -191,110 +192,128 @@ export class CourseTermRepository {
     }
   }
 
-  private async warmup(): Promise<void> {
-    await this.ensureTeachingCenterSession();
-    const index = await this.client.get('/jwapp/sys/wdkbby/*default/index.do', {
-      headers: {
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Referer': this.baseUrl + '/',
-      },
-    });
-    if (this.debug) logger.info('term app index HTTP', index.statusCode, 'mode=', this.mode, 'base=', this.baseUrl);
-    assertOk(index, 'course app index');
-    const config = await this.client.get('/jwapp/sys/funauthapp/api/getAppConfig/wdkbby-5959167891382285.do');
-    if (this.debug) logger.info('term app config HTTP', config.statusCode);
-    const i18n = await this.client.get('/jwapp/i18n.do', {
-      query: {
-        appName: 'wdkbby',
-        EMAP_LANG: 'zh',
-      },
-    });
-    if (this.debug) logger.info('term app i18n HTTP', i18n.statusCode);
+  private async warmup(assertActive: () => void): Promise<void> {
+    await this.ensureTeachingCenterSession(assertActive);
+    assertActive();
+    await prepareTeachingCenter(this.client, this.baseUrl, 'wdkbby', assertActive);
   }
 
-  private async ensureTeachingCenterSession(): Promise<void> {
-    const stored = await new SchoolCookieStore(this.mode).loadCookieDump();
+  protected async ensureTeachingCenterSession(assertActive: () => void): Promise<void> {
+    const stored = this.jar.dump();
     if (!stored || stored.length === 0) return;
-    const auth = new SchoolAuthService({ debug: this.debug, userAgent: USER_AGENT });
+    const auth = new SchoolAuthService({ debug: this.debug, userAgent: USER_AGENT, assertActive });
+    assertActive();
     auth.restoreCookieDump(stored);
     if (this.debug) logger.info('teaching-center bootstrap stored cookie names=', stored.map((item) => item.name).join(','));
     const targetUrl = `${this.baseUrl}/jwapp/sys/wdkbby/*default/index.do`;
     try {
       if (this.mode === 'inner') {
-        await auth.loginInnerTarget(targetUrl, 'jxzxehall', '', '');
+        await auth.loginInnerTargetWithSession(targetUrl, 'jxzxehall');
       } else {
         await auth.loginWebvpnTarget(targetUrl, 'jxzxehall');
       }
+      assertActive();
       const repaired = auth.getCookieDump();
       this.jar.restoreFromDump(repaired);
-      await new SchoolCookieStore(this.mode).saveCookieDump(repaired);
       if (this.debug) logger.info('teaching-center session ready cookies=', repaired.length);
     } catch (error) {
-      if (this.debug) logger.warn('teaching-center session bootstrap failed', error);
+      assertActive();
+      // A target that is already authenticated need not redirect to CAS. Its
+      // resource responses below remain the authority on business availability.
+      if (!(error instanceof SchoolServiceResolutionError)) throw error;
+      if (this.debug) logger.warn('target did not issue a service; validating current business session');
     }
   }
 
   async getCurrentTerm(): Promise<string> {
-    await this.restoreCookiesFromStorage();
-    await this.warmup();
-    const resp = await this.client.get('/jwapp/sys/wdkbby/modules/jshkcb/dqxnxq.do');
-    if (this.debug) logger.info('TERM_RESULT status=', resp.statusCode, 'bodyLen=', (resp.bodyText || '').length);
-    assertOk(resp, 'getCurrentTerm');
-    const parsed = parseJson<CurrentTermApiResponse>(resp.bodyText, 'getCurrentTerm');
-    if (this.debug) {
-      const root = parsed as any;
-      const dataKeys = root && root.datas && typeof root.datas === 'object' ? Object.keys(root.datas).join(',') : '';
-      logger.info('TERM_SHAPE dataKeys=', dataKeys);
-    }
-    const term = mapCurrentTermResponse(parsed);
-    if (term.length === 0) {
-      throw new Error('current term is empty');
-    }
-    if (this.debug) {
-      logger.info('current term =', term);
-    }
-    return term;
+    return runTeachingCenterOperation(this.mode, async mode => {
+      const repo = mode === this.mode ? this : new CourseTermRepository({ ...this.options, mode, baseUrl: undefined, cookieDump: undefined });
+      return repo.getCurrentTermOnce();
+    }, this.options.recovery);
+  }
+
+  private async getCurrentTermOnce(): Promise<string> {
+    return this.scope.run(this.jar, this.mode + ':' + this.baseUrl,
+      async () => { await this.restoreCookiesFromStorage(); },
+      async (assertActive) => { await this.warmup(assertActive); }, async (assertActive) => {
+        assertActive();
+        const resp = await this.client.get('/jwapp/sys/wdkbby/modules/jshkcb/dqxnxq.do');
+        if (this.debug) logger.info('TERM_RESULT status=', resp.statusCode, 'bodyLen=', (resp.bodyText || '').length);
+        assertActive();
+        const parsed = teachingCenterJson<CurrentTermApiResponse>(resp);
+        if (this.debug) {
+          const root = parsed as any;
+          const dataKeys = root && root.datas && typeof root.datas === 'object' ? Object.keys(root.datas).join(',') : '';
+          logger.info('TERM_SHAPE dataKeys=', dataKeys);
+        }
+        const term = mapCurrentTermResponse(parsed);
+        if (term.length === 0) {
+          throw new TeachingCenterError('format', '教学中心未返回有效的当前学期，请稍后重试');
+        }
+        if (this.debug) {
+          logger.info('current term =', term);
+        }
+        return term;
+      }, { app: 'wdkbby', baseUrl: this.baseUrl, client: this.client, bootstrap: active => this.ensureTeachingCenterSession(active) });
   }
 
   async getTermList(): Promise<string[]> {
-    await this.restoreCookiesFromStorage();
-    await this.warmup();
-    const resp = await this.client.get('/jwapp/sys/wdkbby/modules/jshkcb/xnxqcx.do');
-    if (this.debug) logger.info('term list HTTP', resp.statusCode, 'body=', (resp.bodyText || '').replace(/\s+/g, ' ').slice(0, 240));
-    assertOk(resp, 'getTermList');
-    const terms = mapTermListResponse(parseJson<TermListApiResponse>(resp.bodyText, 'getTermList'));
-    if (this.debug) {
-      logger.info('term list count =', terms.length);
-    }
-    return terms;
+    return runTeachingCenterOperation(this.mode, async mode => {
+      const repo = mode === this.mode ? this : new CourseTermRepository({ ...this.options, mode, baseUrl: undefined, cookieDump: undefined });
+      return repo.getTermListOnce();
+    }, this.options.recovery);
+  }
+
+  private async getTermListOnce(): Promise<string[]> {
+    return this.scope.run(this.jar, this.mode + ':' + this.baseUrl,
+      async () => { await this.restoreCookiesFromStorage(); },
+      async (assertActive) => { await this.warmup(assertActive); }, async (assertActive) => {
+        assertActive();
+        const resp = await this.client.get('/jwapp/sys/wdkbby/modules/jshkcb/xnxqcx.do');
+        if (this.debug) logger.info('term list HTTP', resp.statusCode);
+        assertActive();
+        const terms = mapTermListResponse(teachingCenterJson<TermListApiResponse>(resp));
+        if (this.debug) {
+          logger.info('term list count =', terms.length);
+        }
+        return terms;
+      }, { app: 'wdkbby', baseUrl: this.baseUrl, client: this.client, bootstrap: active => this.ensureTeachingCenterSession(active) });
   }
 
   async getFirstDay(term: string): Promise<string> {
+    return runTeachingCenterOperation(this.mode, async mode => {
+      const repo = mode === this.mode ? this : new CourseTermRepository({ ...this.options, mode, baseUrl: undefined, cookieDump: undefined });
+      return repo.getFirstDayOnce(term);
+    }, this.options.recovery);
+  }
+
+  private async getFirstDayOnce(term: string): Promise<string> {
     const trimmed = term.trim();
-    if (trimmed.length === 0) {
-      throw new Error('term is empty');
-    }
-    await this.restoreCookiesFromStorage();
-    await this.warmup();
-    const resp = await this.client.post(
-      '/jwapp/sys/wdkbby/wdkbByController/cxzkbrq.do',
-      toFormUrlEncoded({
-        requestParamStr: `{"XNXQDM":"${trimmed}","ZC":"1"}`,
-      }),
-      {
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-      },
-    );
-    assertOk(resp, 'getFirstDay');
-    const firstDay = mapFirstDayResponse(parseJson<WeekAndDateApiResponse>(resp.bodyText, 'getFirstDay'));
-    if (firstDay.length === 0) {
-      throw new Error('first day is empty');
-    }
-    if (this.debug) {
-      logger.info('first day =', firstDay, 'term =', trimmed);
-    }
-    return firstDay;
+    if (trimmed.length === 0) throw new Error('term is empty');
+    return this.scope.run(this.jar, this.mode + ':' + this.baseUrl,
+      async () => { await this.restoreCookiesFromStorage(); },
+      async (assertActive) => { await this.warmup(assertActive); }, async (assertActive) => {
+        assertActive();
+        const resp = await this.client.post(
+          '/jwapp/sys/wdkbby/wdkbByController/cxzkbrq.do',
+          toFormUrlEncoded({
+            requestParamStr: `{"XNXQDM":"${trimmed}","ZC":"1"}`,
+          }),
+          {
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+          },
+        );
+        assertActive();
+        const firstDay = mapFirstDayResponse(teachingCenterJson<WeekAndDateApiResponse>(resp));
+        if (firstDay.length === 0) {
+          throw new TeachingCenterError('format', '教学中心未返回有效的学期首日，请稍后重试');
+        }
+        if (this.debug) {
+          logger.info('first day =', firstDay, 'term =', trimmed);
+        }
+        return firstDay;
+      }, { app: 'wdkbby', baseUrl: this.baseUrl, client: this.client, bootstrap: active => this.ensureTeachingCenterSession(active) });
   }
 }

@@ -149,8 +149,7 @@ export class LexueCalendarSyncCase extends DebugCase {
     // ---------- step 5: 持久化 ICS + 事件 ----------
     this.logInfo('[step 5] 开始通过 LexueCalendarStore 持久化 ICS + 事件');
     try {
-      await calendarStore.saveRawIcs(icsText);
-      await calendarStore.saveEvents(events);
+      await calendarStore.saveCalendar(icsText, subscribeUrl, baseUrl, TEST_USERNAME);
       this.logInfo('[step 5] 持久化完成');
     } catch (e) {
       this.logInfo('[step 5] 持久化过程中发生错误:', String(e));

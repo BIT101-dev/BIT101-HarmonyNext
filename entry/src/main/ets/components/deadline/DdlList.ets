@@ -1,11 +1,14 @@
 import { DdlDetailDialog } from './DdlDetailDialog';
 import { DdlCard } from './DdlCard';
 import { Logger } from '../../utils/Logger';
+import { authenticationSession } from '../../services/auth/AuthenticationSession';
+import { AuthFlowError } from '../../services/auth/AuthFailure';
+import { observeDdlData } from '../../services/deadline/DdlDataEvents';
 import { uiPushUrl, uiShowToast } from '../../utils/uiContextBridge';
 import { DdlStore } from '../../services/storage/DdlStore';
 import { LexueCalendarStore } from '../../services/storage/LexueCalendarStore';
 import type { DdlItem, ManualDdlInput } from '../../services/deadline/DdlModels';
-import { refreshDdlSubscribeUrl, syncDdlFromLexue } from '../../services/deadline/DdlSyncService';
+import { syncDdlFromLexue } from '../../services/deadline/DdlSyncService';
 import {
   applyDdlDisplaySettingsToAppStorage,
   DDL_APP_RETENTION_DAYS,
@@ -42,6 +45,12 @@ export default struct DdlList {
   @State private nowMs: number = Date.now();
   @State private hasSubscribeUrl: boolean = true;
   @State private isFetchingLexue: boolean = false;
+  @State private loadError: string = '';
+  private pageRevision: number = 0;
+  private stopIdentityObserver: (() => void) | null = null;
+  private stopDataObserver: (() => void) | null = null;
+  private reloadQueued: boolean = false;
+  private reloadRequested: boolean = false;
   @StorageProp(DDL_APP_WARNING_DAYS) warningDays: number = 7;
   @StorageProp(DDL_APP_RETENTION_DAYS) @Watch('onRetentionDaysChanged') retentionDays: number = 3;
   @StorageProp('current_username') currentUsername: string = '';
@@ -56,12 +65,48 @@ export default struct DdlList {
   private calendarStore: LexueCalendarStore = new LexueCalendarStore();
 
   aboutToAppear(): void {
+    this.stopDataObserver = observeDdlData(() => { this.scheduleDataReload(); });
+    this.stopIdentityObserver = authenticationSession.observeIdentity(() => {
+      this.pageRevision++;
+      this.ddlList = this.ddlList.filter(item => item.source === 'manual');
+      this.hasSubscribeUrl = false;
+      this.showDetail = false;
+      this.currentEvent = null;
+      this.loadError = '';
+    });
     this.loadSettingsAndDdl().catch((err: Error) => {
       this.logger.error('loadDdl failed', err);
     });
   }
 
+  private scheduleDataReload(): void {
+    this.reloadRequested = true;
+    if (this.reloadQueued) return;
+    this.reloadQueued = true;
+    const revision = this.pageRevision;
+    Promise.resolve().then(async () => {
+      while (this.reloadRequested && revision === this.pageRevision) {
+        this.reloadRequested = false;
+        await this.loadSubscribeState();
+        await this.loadDdl();
+      }
+    }).catch((error: Error) => { this.logger.warn('DDL view reload failed', error); })
+      .finally(() => {
+        this.reloadQueued = false;
+        if (this.reloadRequested && revision === this.pageRevision) this.scheduleDataReload();
+      });
+  }
+
+  aboutToDisappear(): void {
+    this.pageRevision++;
+    if (this.stopIdentityObserver) this.stopIdentityObserver();
+    this.stopIdentityObserver = null;
+    if (this.stopDataObserver) this.stopDataObserver();
+    this.stopDataObserver = null;
+  }
+
   private async loadSettingsAndDdl(): Promise<void> {
+    const revision = this.pageRevision;
     try {
       const settings = await this.settingsStore.load();
       applyDdlDisplaySettingsToAppStorage(settings);
@@ -72,6 +117,11 @@ export default struct DdlList {
     }
     await this.loadSubscribeState();
     await this.loadDdl();
+    if (revision !== this.pageRevision) return;
+    if (await this.store.needsCalendarRefresh()) {
+      if (revision !== this.pageRevision) return;
+      uiShowToast(this.getUIContext(), { message: '旧乐学日程无法确认所属账号，请重新获取；自定义日程已保留' });
+    }
     this.autoSyncDdlFromLexue();
   }
 
@@ -82,27 +132,37 @@ export default struct DdlList {
   }
 
   private async loadDdl(): Promise<void> {
+    const revision = this.pageRevision;
     this.loading = true;
     try {
       this.nowMs = Date.now();
       const allEvents: DdlItem[] = await this.store.getVisibleItems(this.nowMs, this.retentionDays);
-
+      if (revision !== this.pageRevision) return;
       this.ddlList = allEvents;
+      if (this.currentEvent) {
+        const previous = this.currentEvent;
+        this.currentEvent = allEvents.find(row => row.uid === previous.uid && row.source === previous.source) ?? null;
+        if (!this.currentEvent) this.showDetail = false;
+      }
+      this.loadError = '';
       this.logger.debug('loadDdl done, count=', this.ddlList.length);
     } catch (err) {
+      if (revision !== this.pageRevision || err instanceof AuthFlowError) return;
       this.logger.error('loadDdl error', err);
-      this.ddlList = [];
+      this.loadError = err instanceof Error ? err.message : '读取日程失败，请重试';
     } finally {
       this.loading = false;
     }
   }
 
   private async loadSubscribeState(): Promise<void> {
+    const revision = this.pageRevision;
     try {
-      this.hasSubscribeUrl = await this.calendarStore.hasAnyCachedSubscribeUrl();
+      const hasUrl = await this.calendarStore.hasAnyCachedSubscribeUrl();
+      if (revision === this.pageRevision) this.hasSubscribeUrl = hasUrl;
     } catch (err) {
       this.logger.warn('load subscribe URL cache state failed', err);
-      this.hasSubscribeUrl = true;
+      if (revision === this.pageRevision) this.hasSubscribeUrl = false;
     }
   }
 
@@ -239,13 +299,17 @@ export default struct DdlList {
     this.currentEvent = null;
   }
 
-  private async setDone(uid: string, done: boolean): Promise<void> {
-    await this.store.setDone(uid, done);
+  private async setDone(uid: string, done: boolean, owner?: string): Promise<void> {
+    await this.store.setDone(uid, done, Date.now(), owner);
     await this.loadDdl();
   }
 
   private async deleteItem(uid: string): Promise<void> {
-    await this.store.delete(uid);
+    const item = this.currentEvent;
+    if (!item || item.uid !== uid) return;
+    await this.store.delete(uid, item?.owner);
+    this.showDetail = false;
+    this.currentEvent = null;
     await this.loadDdl();
     uiShowToast(this.getUIContext(), { message: '删除成功OvO' });
   }
@@ -287,18 +351,19 @@ export default struct DdlList {
     if (toastPolicy.showStartToast) {
       uiShowToast(this.getUIContext(), { message: '正在获取乐学日程...' });
     }
-    refreshDdlSubscribeUrl(this.currentUsername)
-      .then(() => {
-        this.hasSubscribeUrl = true;
-        return syncDdlFromLexue(this.currentUsername);
-      })
+    const revision = this.pageRevision;
+    syncDdlFromLexue(this.currentUsername, () => revision === this.pageRevision, true)
       .then((count: number) => {
+        if (revision !== this.pageRevision) return;
+        this.hasSubscribeUrl = true;
         if (toastPolicy.showSuccessToast) {
           uiShowToast(this.getUIContext(), { message: `同步成功，更新了 ${count} 条 DDL` });
         }
         return this.loadDdl();
       })
       .catch((err: Error) => {
+        if (revision !== this.pageRevision || err instanceof AuthFlowError && err.kind === 'interaction_cancelled') return;
+        this.loadError = err.message;
         this.logger.error('fetch Lexue DDL failed', err);
         if (!toastPolicy.showFailureToast) {
           return;
@@ -317,15 +382,20 @@ export default struct DdlList {
   }
 
   private autoSyncDdlFromLexue(): void {
+    if (this.loadError.length > 0) return;
     if (!shouldAutoSyncDdlOnAppear(this.hasSubscribeUrl, this.loading, this.isFetchingLexue)) {
       return;
     }
     this.isFetchingLexue = true;
-    syncDdlFromLexue(this.currentUsername)
+    const revision = this.pageRevision;
+    syncDdlFromLexue(this.currentUsername, () => revision === this.pageRevision)
       .then((_count: number) => {
+        if (revision !== this.pageRevision) return;
         return this.loadDdl();
       })
       .catch((err: Error) => {
+        if (revision !== this.pageRevision || err instanceof AuthFlowError && err.kind === 'interaction_cancelled') return;
+        this.loadError = err.message;
         this.logger.error('auto sync Lexue DDL failed', err);
       })
       .finally(() => {
@@ -479,8 +549,10 @@ export default struct DdlList {
                       nowMs: this.nowMs,
                       onTap: () => this.onItemClick(item),
                       onDoneChange: (checked: boolean) => {
-                        this.setDone(item.uid, checked).catch((err: Error) => {
+                        this.setDone(item.uid, checked, item.owner).catch((err: Error) => {
                           this.logger.error('setDone failed', err);
+                          uiShowToast(this.getUIContext(), { message: '保存完成状态失败，请重试' });
+                          this.loadDdl();
                         });
                       }
                     })
@@ -489,7 +561,7 @@ export default struct DdlList {
                   .width('100%')
                   .margin({ top: 4, bottom: 4 })
                 },
-                (item: DdlItem): string => item.uid
+                (item: DdlItem): string => item.source + ':' + item.uid
               )
 
               ListItem() {
@@ -511,6 +583,15 @@ export default struct DdlList {
 
       this.FloatingButtons()
 
+      if (this.loadError.length > 0) {
+        Column({ space: 6 }) {
+          Text(this.loadError).fontSize(13).fontColor('#B42318')
+          Button('重试').onClick(() => {
+            this.loadSubscribeState().then(() => this.loadDdl()).then(() => this.autoSyncDdlFromLexue());
+          })
+        }.padding(12).backgroundColor('#FFF5F5').borderRadius(12).align(Alignment.Top)
+      }
+
       // 顶层：详情弹框（只在需要时挂载）
       if (this.showDetail && this.currentEvent) {
         DdlDetailDialog({
@@ -519,14 +600,18 @@ export default struct DdlList {
           onDelete: (uid: string) => {
             this.deleteItem(uid).catch((err: Error) => {
               this.logger.error('deleteItem failed', err);
+              uiShowToast(this.getUIContext(), { message: '删除失败，请重试' });
             });
           },
           onEdit: (item: DdlItem) => {
             this.openEditEditor(item);
           },
           onToggleDone: (uid: string, done: boolean) => {
-            this.setDone(uid, done).catch((err: Error) => {
+            if (!this.currentEvent) return;
+            this.setDone(uid, done, this.currentEvent?.owner).catch((err: Error) => {
               this.logger.error('setDone from detail failed', err);
+              uiShowToast(this.getUIContext(), { message: '保存完成状态失败，请重试' });
+              this.loadDdl();
             });
           }
         })

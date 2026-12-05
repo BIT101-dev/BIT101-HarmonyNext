@@ -1,6 +1,9 @@
+import { authenticationSession } from '../main/ets/services/auth/AuthenticationSession';
+import { communitySessionRevision, notifyCommunitySessionChanged, observeCommunitySession } from '../main/ets/services/auth/CommunitySessionEvents';
 import { describe, it, expect } from '@ohos/hypium';
 import {
   buildWebSessionInjectionScript,
+  parseWebSessionSyncAction,
   isAllowedInWebView,
   shouldInjectBit101Session,
   WebSessionModel,
@@ -19,7 +22,7 @@ class FakeWebSessionStore implements WebSessionStore {
     return this.fakeCookie;
   }
 
-  async getUsername(): Promise<string | null> {
+  async getCommunityUsername(): Promise<string | null> {
     this.usernameCalls += 1;
     return this.username;
   }
@@ -27,6 +30,34 @@ class FakeWebSessionStore implements WebSessionStore {
 
 export default function webSessionModelTest() {
   describe('Web session model', () => {
+    it('notifies all live views after a session write and permits unsubscribe', 0, () => {
+      let calls = 0; const revision = communitySessionRevision();
+      const stopFail = observeCommunitySession(() => { throw new Error('disposed'); });
+      const stop = observeCommunitySession(() => { calls++; });
+      try { notifyCommunitySessionChanged(); expect(calls).assertEqual(1); expect(communitySessionRevision()).assertEqual(revision + 1); }
+      finally { stop(); stopFail(); }
+      notifyCommunitySessionChanged(); expect(calls).assertEqual(1);
+    });
+    it('loads community identity only after pending session commits finish', 0, async () => {
+      const store = new FakeWebSessionStore(); let release: () => void = () => {};
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      const commit = authenticationSession.serialize(async () => { await hold; store.username = 'community-only'; });
+      const pending = new WebSessionModel(store).load();
+      expect(store.usernameCalls).assertEqual(0); release(); await commit;
+      expect((await pending).username).assertEqual('community-only');
+    });
+    it('understands WebView string results without treating unknown results as reloads', 0, () => {
+      expect(parseWebSessionSyncAction('"refresh"')).assertEqual('refresh');
+      expect(parseWebSessionSyncAction('"reload"')).assertEqual('reload');
+      expect(parseWebSessionSyncAction('true')).assertEqual('none');
+    });
+    it('never embeds credentials into a script for a non-BIT101 origin', 0, () => {
+      const state: WebSessionState = { fakeCookie: 'secret-fixture', username: 'fixture', credentialState: 'unavailable' };
+      expect(buildWebSessionInjectionScript(state, 'light', 'https://evil.example/').includes(state.fakeCookie)).assertFalse();
+      const script = buildWebSessionInjectionScript(state, 'light');
+      expect(script).assertContain('location.origin !== payload.origin');
+      expect(script).assertContain('bit101_native_session');
+    });
     it('loads BIT101 session only through the injected TokenStore contract', 0, async () => {
       const store = new FakeWebSessionStore();
       const model = new WebSessionModel(store);
@@ -53,6 +84,7 @@ export default function webSessionModelTest() {
       expect(script.indexOf(JSON.stringify(dangerousCookie)) >= 0).assertTrue();
       expect(script.indexOf(dangerousCookie)).assertEqual(-1);
       expect(script.indexOf(state.username)).assertEqual(-1);
+      expect(script.indexOf(JSON.stringify(state.username)) >= 0).assertTrue();
       expect(script.indexOf('password')).assertEqual(-1);
     });
 

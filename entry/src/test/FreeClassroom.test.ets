@@ -48,9 +48,13 @@ export default function freeClassroomTest() {
       expect(params.RQ).assertEqual('2026-05-25');
     });
 
-    it('uses course schedule term for Android-style free classroom queries', 0, () => {
-      expect(resolveFreeClassroomTermCode('2024-2025-1', new Date('2026-05-26T12:00:00'))).assertEqual('2024-2025-1');
-      expect(resolveFreeClassroomTermCode('', new Date('2026-05-26T12:00:00'))).assertEqual('2025-2026-2');
+    it('validates a school calendar term and never guesses when school data is absent', 0, () => {
+      expect(resolveFreeClassroomTermCode('2026-2027-1')).assertEqual('2026-2027-1');
+      let rejected = 0;
+      for (const term of ['', '2026-2028-1', '2026-2027-3']) {
+        try { resolveFreeClassroomTermCode(term); } catch (_) { rejected++; }
+      }
+      expect(rejected).assertEqual(3);
     });
 
     it('keeps buildings returned by the selected-campus API like Android', 0, () => {

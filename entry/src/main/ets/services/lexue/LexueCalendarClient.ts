@@ -4,6 +4,8 @@ import BitSsoSession from './BitSsoSession';
 import RcpSession, { RcpResponseData } from '../../core/network/rcpSession';
 import { LexueCalendarStore } from '../storage/LexueCalendarStore';
 import { Logger } from '../../utils/Logger';
+import { createDdlDataRepository } from '../storage/DdlDataPlatform';
+import { AuthFlowError } from '../auth/AuthFailure';
 
 export type CalendarExportWhat = 'all' | 'categories' | 'courses' | 'groups' | 'user';
 export type CalendarExportTime = 'weeknow' | 'monthnow' | 'recentupcoming' | 'custom';
@@ -18,6 +20,8 @@ export interface LexueCalendarClientOptions {
   baseUrl?: string;   // 默认 https://lexue.bit.edu.cn
   debug?: boolean;
   username?: string;
+  assertActive?: () => Promise<void>;
+  persistSubscribeUrl?: boolean;
 }
 
 /**
@@ -44,6 +48,8 @@ export class LexueCalendarClient {
   private readonly http: RcpSession;
   private readonly username?: string;                // ✅ 新增
   private readonly calendarStore: LexueCalendarStore; // ✅ 新增
+  private readonly externalCheck?: () => Promise<void>;
+  private readonly persistSubscribeUrl: boolean;
 
   constructor(sso: BitSsoSession, options?: LexueCalendarClientOptions) {
     this.sso = sso;
@@ -52,6 +58,8 @@ export class LexueCalendarClient {
     this.http = sso.getHttpClient();
     this.username = options?.username;
     this.calendarStore = new LexueCalendarStore();
+    this.externalCheck = options?.assertActive;
+    this.persistSubscribeUrl = options?.persistSubscribeUrl !== false;
   }
   private looksLikeIcs(text: string | undefined | null): boolean {
     if (!text) return false;
@@ -82,6 +90,14 @@ export class LexueCalendarClient {
   async exportCalendar(
     options?: LexueCalendarExportOptions,
   ): Promise<LexueCalendarExportResult> {
+    const repository = createDdlDataRepository();
+    const identity = await repository.capture(this.username ?? '');
+    if (!identity.owner || identity.owner === 'default') throw new AuthFlowError('interaction_required', '请先连接校园账号');
+    const check = async (): Promise<void> => {
+      if (this.externalCheck) await this.externalCheck();
+      await repository.assertIdentity(identity);
+    };
+    await check();
     const what: CalendarExportWhat = options?.what ?? 'all';
     const time: CalendarExportTime = options?.time ?? 'recentupcoming';
 
@@ -96,25 +112,23 @@ export class LexueCalendarClient {
           this.username,
           this.baseUrl,
         );
+        await check();
         if (cachedUrl) {
-          this.logger.debug('FastPath: 使用缓存订阅 URL =', cachedUrl);
+          this.logger.debug('FastPath: 使用当前账号的缓存订阅 URL');
 
           const fastResp: RcpResponseData = await this.http.get(cachedUrl, {
             autoRedirect: true,
             collectTimeInfo: false,
           });
+          await check();
 
-          this.logger.debug('FastPath GET ICS status =', fastResp.statusCode, 'effectiveUrl =', fastResp.effectiveUrl);
+          this.logger.debug('FastPath GET ICS status =', fastResp.statusCode);
 
           if (
             fastResp.statusCode === 200 &&
             this.looksLikeIcs(fastResp.bodyText)
           ) {
             const icsText = fastResp.bodyText ?? '';
-            {
-              const preview = icsText.replace(/\r?\n/g, '\\n').slice(0, 200);
-              this.logger.debug('FastPath ICS 预览前 200 字符 =', preview);
-            }
             return {
               subscribeUrl: cachedUrl,
               icsText,
@@ -126,11 +140,13 @@ export class LexueCalendarClient {
           this.logger.debug('FastPath: 没有缓存订阅 URL');
         }
       } catch (e) {
+        if (e instanceof AuthFlowError) throw e;
         this.logger.warn('FastPath: 使用缓存订阅 URL 时异常，fallback 到正常流程：', e);
       }
     }
 
     // 1) GET /calendar/export.php -> 解析 sesskey
+    await check();
     const exportPage = await this.http.get(`${this.baseUrl}/calendar/export.php`, {
       autoRedirect: true,
       collectTimeInfo: false,
@@ -138,8 +154,9 @@ export class LexueCalendarClient {
         Referer: `${this.baseUrl}/`,
       },
     });
+    await check();
 
-    this.logger.debug('GET export.php status =', exportPage.statusCode, 'effectiveUrl =', exportPage.effectiveUrl);
+    this.logger.debug('GET export.php status =', exportPage.statusCode);
 
     if (exportPage.statusCode !== 200) {
       throw new Error(
@@ -149,14 +166,9 @@ export class LexueCalendarClient {
 
     const sesskey = this.parseSesskey(exportPage.bodyText ?? '');
     if (!sesskey) {
-      {
-        const preview = (exportPage.bodyText ?? '').replace(/\s+/g, ' ').slice(0, 400);
-        this.logger.warn('未解析到 sesskey，HTML 预览 =', preview);
-      }
       throw new Error('[LexueCalendarClient] 未能从导出页解析到 sesskey');
     }
 
-    this.logger.debug('sesskey =', sesskey);
     // 2) POST /calendar/export.php（generateurl）
     const form: Record<string, string> = {
       sesskey,
@@ -167,6 +179,7 @@ export class LexueCalendarClient {
       generateurl: '获取日历网址',
     };
     const body = this.toFormUrlEncoded(form);
+    await check();
 
     const postResp: RcpResponseData = await this.http.post(
       `${this.baseUrl}/calendar/export.php`,
@@ -181,8 +194,9 @@ export class LexueCalendarClient {
         },
       },
     );
+    await check();
 
-    this.logger.debug('POST generateurl status =', postResp.statusCode, 'effectiveUrl =', postResp.effectiveUrl);
+    this.logger.debug('POST generateurl status =', postResp.statusCode);
 
     let subscribeUrl: string | undefined;
 
@@ -200,10 +214,6 @@ export class LexueCalendarClient {
 
     // 若没有 Location，再从 HTML 兜底解析
     if (!subscribeUrl) {
-      {
-        const preview = (postResp.bodyText ?? '').replace(/\s+/g, ' ').slice(0, 400);
-        this.logger.debug('POST generateurl 无 Location，尝试从 HTML 解析。预览 =', preview);
-      }
       subscribeUrl = this.extractExportUrl(postResp.bodyText ?? '');
     }
 
@@ -211,27 +221,16 @@ export class LexueCalendarClient {
       throw new Error('[LexueCalendarClient] 未获取到日历订阅 URL');
     }
     subscribeUrl = this.htmlDecode(subscribeUrl);
-    this.logger.debug('订阅 URL =', subscribeUrl);
-    if (this.username) {
-      try {
-        await this.calendarStore.setCachedSubscribeUrl(
-          this.username,
-          this.baseUrl,
-          subscribeUrl,
-        );
-        this.logger.debug('已将订阅 URL 写入缓存，用户名 =', this.username);
-      } catch (e) {
-        this.logger.warn('写入订阅 URL 缓存失败：', e);
-      }
-    }
 
     // 3) GET 订阅 URL -> ICS 文本
+    await check();
     const icsResp: RcpResponseData = await this.http.get(subscribeUrl, {
       autoRedirect: true,
       collectTimeInfo: false,
     });
+    await check();
 
-    this.logger.debug('GET ICS status =', icsResp.statusCode, 'effectiveUrl =', icsResp.effectiveUrl);
+    this.logger.debug('GET ICS status =', icsResp.statusCode);
 
     if (icsResp.statusCode !== 200) {
       throw new Error(
@@ -240,10 +239,11 @@ export class LexueCalendarClient {
     }
 
     const icsText = icsResp.bodyText ?? '';
-    {
-      const preview = icsText.replace(/\r?\n/g, '\\n').slice(0, 200);
-      this.logger.debug('ICS 预览前 200 字符 =', preview);
+    if (!this.looksLikeIcs(icsText) || !icsText.trimEnd().endsWith('END:VCALENDAR')) {
+      throw new Error('乐学返回的日历不完整，已保留原数据');
     }
+    if (this.persistSubscribeUrl) await repository.saveUrl(identity, this.baseUrl, subscribeUrl);
+    await check();
 
     return {
       subscribeUrl,

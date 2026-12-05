@@ -1,4 +1,9 @@
-import RcpSession, { RcpResponseData } from '../../core/network/rcpSession';
+import { TeachingCenterPool } from '../school/TeachingCenterPool';
+import { TeachingCenterRecovery, runTeachingCenterOperation } from '../school/TeachingCenterRecovery';
+import { TeachingCenterScope, TeachingCenterIdentityReader } from '../school/TeachingCenterScope';
+import { teachingCenterJson, requireTeachingCenterRows } from '../school/TeachingCenterResponse';
+import { prepareTeachingCenter } from '../school/TeachingCenterWarmup';
+import RcpSession from '../../core/network/rcpSession';
 import SimpleCookieJar, { CookieDump } from '../../core/network/cookieJar';
 import { Logger } from '../../utils/Logger';
 import { LexueCookieStore } from '../storage/LexueCookieStore';
@@ -47,6 +52,12 @@ export interface ExamScheduleRepositoryOptions {
   debug?: boolean;
   cookieDump?: CookieDump;
   timeoutMs?: number;
+  client?: RcpSession;
+  identityReader?: TeachingCenterIdentityReader;
+  recovery?: TeachingCenterRecovery | null;
+  teachingPool?: TeachingCenterPool;
+  cookieLoader?: (mode: SchoolLoginMode) => Promise<CookieDump | null>;
+  clientFactory?: (jar: SimpleCookieJar) => RcpSession;
 }
 
 export function getExamBaseUrlForMode(mode: SchoolLoginMode): string {
@@ -102,20 +113,7 @@ function toFormUrlEncoded(fields: Record<string, string>): string {
   return parts.join('&');
 }
 
-function parseJson<T>(text: string, label: string): T {
-  try {
-    return JSON.parse(text) as T;
-  } catch (e) {
-    throw new Error(`${label} response is not JSON: ${String(e)}`);
-  }
-}
 
-function assertOk(resp: RcpResponseData, label: string): void {
-  if (resp.statusCode < 200 || resp.statusCode >= 300) {
-    const preview = (resp.bodyText || '').replace(/\s+/g, ' ').slice(0, 180);
-    throw new Error(`${label} HTTP ${resp.statusCode}: ${preview}`);
-  }
-}
 
 export function parseExamTimeRange(value: string): ExamTimeRange {
   const match = /(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/.exec(value);
@@ -164,8 +162,12 @@ export class ExamScheduleRepository {
   private readonly debug: boolean;
   private readonly jar: SimpleCookieJar;
   private readonly client: RcpSession;
+  private readonly scope: TeachingCenterScope;
+  private readonly options: ExamScheduleRepositoryOptions;
 
   constructor(options?: ExamScheduleRepositoryOptions) {
+    this.options = options ?? {};
+    this.scope = new TeachingCenterScope(options?.identityReader, options?.teachingPool);
     this.mode = options?.mode || 'webvpn';
     const defaultBase = getExamBaseUrlForMode(this.mode);
     this.baseUrl = (options?.baseUrl || defaultBase).replace(/\/+$/, '');
@@ -174,7 +176,7 @@ export class ExamScheduleRepository {
     if (options?.cookieDump) {
       this.jar.restoreFromDump(options.cookieDump);
     }
-    this.client = new RcpSession({
+    this.client = options?.clientFactory ? options.clientFactory(this.jar) : options?.client ?? new RcpSession({
       baseUrl: this.baseUrl,
       debug: this.debug,
       timeoutMs: options?.timeoutMs || 15000,
@@ -187,53 +189,57 @@ export class ExamScheduleRepository {
   }
 
   async restoreCookiesFromStorage(): Promise<void> {
+    if (this.options.cookieLoader) {
+      this.jar.restoreFromDump(await this.options.cookieLoader(this.mode) ?? []);
+      return;
+    }
     const schoolStore = new SchoolCookieStore(this.mode);
     const lexueStore = new LexueCookieStore('webvpn');
     const dump = await schoolStore.loadCookieDump() ?? (this.mode === 'webvpn' ? await lexueStore.loadCookieDump() : null);
-    if (dump) {
-      this.jar.restoreFromDump(dump);
-    }
+    this.jar.restoreFromDump(dump ?? []);
   }
 
   getCookieDump(): CookieDump {
     return this.jar.dump();
   }
 
-  private async warmup(): Promise<void> {
-    await this.client.get('/jwapp/sys/funauthapp/api/getAppConfig/wdkbby-5959167891382285.do');
-    await this.client.get('/jwapp/i18n.do', {
-      query: {
-        appName: 'wdkbby',
-        EMAP_LANG: 'zh',
-      },
-    });
+  private async warmup(assertActive: () => void): Promise<void> {
+    await prepareTeachingCenter(this.client, this.baseUrl, 'wdksapMobile', assertActive);
   }
 
   async getExams(term: string): Promise<ExamScheduleItem[]> {
+    return runTeachingCenterOperation(this.mode, async mode => {
+      const repo = mode === this.mode ? this : new ExamScheduleRepository({ ...this.options, mode, baseUrl: undefined, cookieDump: undefined });
+      return repo.getExamsOnce(term);
+    }, this.options.recovery);
+  }
+
+  private async getExamsOnce(term: string): Promise<ExamScheduleItem[]> {
     const trimmed = term.trim();
-    if (trimmed.length === 0) {
-      throw new Error('term is empty');
-    }
-    await this.restoreCookiesFromStorage();
-    await this.warmup();
-    const resp = await this.client.post(
-      '/jwapp/sys/wdksapMobile/modules/ksap/cxxsksap.do',
-      toFormUrlEncoded({
-        XNXQDM: trimmed,
-        '*order': '-KSRQ',
-      }),
-      {
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-      },
-    );
-    assertOk(resp, 'getExams');
-    const parsed = parseJson<ExamApiResponse>(resp.bodyText, 'getExams');
-    const rows = parsed.datas?.cxxsksap?.rows || [];
-    if (this.debug) {
-      logger.info('exam count =', rows.length, 'term =', trimmed);
-    }
-    return mapExamApiRows(rows, trimmed);
+    if (trimmed.length === 0) throw new Error('term is empty');
+    return this.scope.run(this.jar, this.mode + ':' + this.baseUrl,
+      async () => { await this.restoreCookiesFromStorage(); },
+      async (assertActive) => { await this.warmup(assertActive); }, async (assertActive) => {
+        assertActive();
+        const resp = await this.client.post(
+          '/jwapp/sys/wdksapMobile/modules/ksap/cxxsksap.do',
+          toFormUrlEncoded({
+            XNXQDM: trimmed,
+            '*order': '-KSRQ',
+          }),
+          {
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+          },
+        );
+        assertActive();
+        const parsed = teachingCenterJson<ExamApiResponse>(resp);
+        const rows = requireTeachingCenterRows(parsed.datas?.cxxsksap?.rows);
+        if (this.debug) {
+          logger.info('exam count =', rows.length, 'term =', trimmed);
+        }
+        return mapExamApiRows(rows, trimmed);
+      }, { app: 'wdksapMobile', baseUrl: this.baseUrl, client: this.client });
   }
 }

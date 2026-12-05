@@ -1,3 +1,4 @@
+import { authenticationSession } from '../auth/AuthenticationSession';
 import preferences from '@ohos.data.preferences';
 import type { CookieDump } from '../../core/network/cookieJar';
 import { Logger } from '../../utils/Logger';
@@ -44,6 +45,7 @@ export class SchoolCookieStore {
   async saveCookieDump(dump: CookieDump): Promise<void> {
     const pref = await this.getPref();
     const key = this.key();
+    authenticationSession.changed('school');
     await guardAsyncStorage('SchoolCookieStore.saveCookieDump', async () => {
       await pref.put(key, JSON.stringify(dump ?? []));
       await pref.flush();
@@ -70,6 +72,7 @@ export class SchoolCookieStore {
 
   async clearCookieDump(): Promise<void> {
     const pref = await this.getPref();
+    authenticationSession.changed('school');
     await guardAsyncStorage('SchoolCookieStore.clearCookieDump', async () => {
       await pref.delete(this.key());
       await pref.flush();

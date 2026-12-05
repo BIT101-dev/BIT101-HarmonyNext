@@ -35,7 +35,13 @@ function Click-ParityText([string]$Text) {
 }
 
 Click-ParityText '我'
-Click-ParityText '设置'
+$settingsNode = Get-ParityNodes | Where-Object { $_.id -eq 'me-settings' } | Select-Object -First 1
+if ($settingsNode) {
+  $settingsCoords = [regex]::Matches($settingsNode.bounds, '[0-9]+')
+  $settingsX = [int](([int]$settingsCoords[0].Value + [int]$settingsCoords[2].Value) / 2)
+  $settingsY = [int](([int]$settingsCoords[1].Value + [int]$settingsCoords[3].Value) / 2)
+  & $hdcPath -t $Device shell uitest uiInput click $settingsX $settingsY | Out-Null
+} else { Click-ParityText '设置' }
 Click-ParityText '关于'
 for ($attempt = 0; $attempt -lt 2; $attempt++) {
   Click-ParityText '导出诊断日志'

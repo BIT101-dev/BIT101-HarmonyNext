@@ -11,6 +11,8 @@ import {
 } from '../main/ets/services/school/SchoolSmsProtocol';
 import { RcpRequestOptions, RcpResponseData } from '../main/ets/core/network/rcpSession';
 import { SmsChallengeInteractionRequiredError } from '../main/ets/services/auth/SmsChallengeCoordinator';
+import { hasVerifiedSchoolIdentity } from '../main/ets/services/school/SchoolIdentityPolicy';
+import type { CookieDump } from '../main/ets/core/network/cookieJar';
 
 class FakeSchoolSmsClient implements SchoolSmsClient {
   readonly calls: string[] = [];
@@ -42,6 +44,40 @@ async function captureError(action: () => Promise<void>): Promise<Error | null> 
 
 export default function schoolSmsProtocolTest() {
   describe('School SMS protocol', () => {
+    it('accepts only a ticket bound to the expected WebVPN callback without cookies', 0, () => {
+      const response: RcpResponseData = { statusCode: 302, headers: {}, bodyText: '' };
+      const service = 'https://webvpn.bit.edu.cn/login?cas_login=true';
+      expect(hasVerifiedSchoolIdentity(response, [], 1, service,
+        'https://webvpn.bit.edu.cn/login?ticket=ST-fixture')).assertTrue();
+      expect(hasVerifiedSchoolIdentity(response, [], 1, service,
+        'https://webvpn.bit.edu.cn.example.com/login?ticket=ST-fixture')).assertFalse();
+      expect(hasVerifiedSchoolIdentity(response, [], 1, service,
+        'https://webvpn.bit.edu.cn/other?ticket=ST-fixture')).assertFalse();
+      expect(hasVerifiedSchoolIdentity(response, [], 1, service,
+        'https://webvpn.bit.edu.cn/login?ticket=')).assertFalse();
+    });
+    it('requires a live CAS cookie and rejects incomplete identity responses', 0, () => {
+      const response: RcpResponseData = { statusCode: 200, headers: {}, bodyText: '',
+        effectiveUrl: 'https://sso.bit.edu.cn/cas/login' };
+      const cookies: CookieDump = [{ name: 'TGC', value: 'fixture', domain: 'sso.bit.edu.cn',
+        path: '/', secure: true, httpOnly: true }];
+      expect(hasVerifiedSchoolIdentity(response, [])).assertFalse();
+      expect(hasVerifiedSchoolIdentity(response, cookies)).assertTrue();
+      cookies[0].name = 'JSESSIONID';
+      expect(hasVerifiedSchoolIdentity(response, cookies)).assertFalse();
+      cookies[0].name = 'TGC';
+      cookies[0].domain = 'sso.bit.edu.cn.example.com';
+      expect(hasVerifiedSchoolIdentity(response, cookies)).assertFalse();
+      cookies[0].domain = 'sso.bit.edu.cn';
+      cookies[0].expires = 100;
+      expect(hasVerifiedSchoolIdentity(response, cookies, 101)).assertFalse();
+      cookies[0].expires = undefined;
+      response.bodyText = 'secondSmsLoginForm';
+      expect(hasVerifiedSchoolIdentity(response, cookies)).assertFalse();
+      response.bodyText = '';
+      response.statusCode = 503;
+      expect(hasVerifiedSchoolIdentity(response, cookies)).assertFalse();
+    });
     it('parses second-factor fields and resolves a relative action', 0, () => {
       const html = '<form id="secondSmsLoginForm" action="login">' +
         '<span id="login-page-flowkey">second-flow</span>' +

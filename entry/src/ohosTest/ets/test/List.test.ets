@@ -1,3 +1,15 @@
+import scheduleSnapshotDeviceTest from './ScheduleSnapshot.test';
+import teachingCenterCookiesDeviceTest from './TeachingCenterCookies.test';
+import teachingCenterPoolTest from '../../../test/TeachingCenterPool.test';
+import freeClassroomFlowTest from '../../../test/FreeClassroomFlow.test';
+import freeClassroomProtocolTest from '../../../test/FreeClassroomProtocol.test';
+import ddlSnapshotDeviceTest from './DdlSnapshot.test';
+import ddlDataTest from '../../../test/DdlData.test';
+import scheduleSyncTest from '../../../test/ScheduleSync.test';
+import teachingCenterRecoveryTest from '../../../test/TeachingCenterRecovery.test';
+import teachingCenterScopeTest from '../../../test/TeachingCenterScope.test';
+import teachingCenterTest from '../../../test/TeachingCenter.test';
+import communityRequestTest from '../../../test/CommunityRequest.test';
 import abilityTest from './Ability.test';
 import messageTest from '../../../test/Message.test';
 import followListTest from '../../../test/FollowList.test';
@@ -14,9 +26,25 @@ import versionModelsTest from '../../../test/VersionModels.test';
 import logExportTest from '../../../test/LogExport.test';
 import pageSettingsTest from '../../../test/PageSettings.test';
 import themeSettingsTest from '../../../test/ThemeSettings.test';
+import credentialTest from '../../../test/Credential.test';
+import schoolSmsProtocolTest from '../../../test/SchoolSmsProtocol.test';
+import systemCalendarModelsTest from '../../../test/SystemCalendarModels.test';
 
 export default function testsuite() {
+  teachingCenterCookiesDeviceTest();
+  teachingCenterPoolTest();
+  freeClassroomFlowTest();
+  freeClassroomProtocolTest();
+  ddlSnapshotDeviceTest();
+  ddlDataTest();
+  systemCalendarModelsTest();
+  scheduleSnapshotDeviceTest();
+  scheduleSyncTest();
+  teachingCenterRecoveryTest();
+  teachingCenterScopeTest();
+  teachingCenterTest();
   abilityTest();
+  communityRequestTest();
   loginCoordinatorTest();
   bit101LoginFlowTest();
   smsChallengeCoordinatorTest();
@@ -32,4 +60,6 @@ export default function testsuite() {
   logExportTest();
   pageSettingsTest();
   themeSettingsTest();
+  credentialTest();
+  schoolSmsProtocolTest();
 }

@@ -20,28 +20,26 @@ class SsoNoUsernameStub {
 
 export default function ddlSyncTest() {
   describe('DDL sync service', () => {
-    it('prefers current AppStorage username before SSO username', 0, () => {
-      const username: string = resolveDdlSyncUsername('current-user', new SsoUsernameFieldStub());
-
-      expect(username).assertEqual('current-user');
+    it('uses the persisted current account and accepts a matching restored account', 0, () => {
+      expect(resolveDdlSyncUsername('field-user', new SsoUsernameFieldStub())).assertEqual('field-user');
+      expect(resolveDdlSyncUsername('current-user', new SsoNoUsernameStub())).assertEqual('current-user');
     });
-
-    it('uses SSO username field when current username is empty', 0, () => {
-      const username: string = resolveDdlSyncUsername('', new SsoUsernameFieldStub());
-
-      expect(username).assertEqual('field-user');
+    it('rejects a restored account that differs from the persisted current account', 0, () => {
+      let rejected = false;
+      try { resolveDdlSyncUsername('other', new SsoUsernameFieldStub()); } catch (_) { rejected = true; }
+      expect(rejected).assertTrue();
     });
-
-    it('uses SSO getUsername when username field is unavailable', 0, () => {
-      const username: string = resolveDdlSyncUsername('', new SsoUsernameMethodStub());
-
-      expect(username).assertEqual('method-user');
+    it('never adopts an SSO field or method as an unknown account', 0, () => {
+      let rejected = 0;
+      try { resolveDdlSyncUsername('', new SsoUsernameFieldStub()); } catch (_) { rejected++; }
+      try { resolveDdlSyncUsername('', new SsoUsernameMethodStub()); } catch (_) { rejected++; }
+      expect(rejected).assertEqual(2);
     });
-
-    it('falls back to default username when no source is available', 0, () => {
-      const username: string = resolveDdlSyncUsername('', new SsoNoUsernameStub());
-
-      expect(username).assertEqual('default');
+    it('rejects absent and default accounts', 0, () => {
+      let rejected = 0;
+      try { resolveDdlSyncUsername('', new SsoNoUsernameStub()); } catch (_) { rejected++; }
+      try { resolveDdlSyncUsername('default', new SsoNoUsernameStub()); } catch (_) { rejected++; }
+      expect(rejected).assertEqual(2);
     });
 
     it('uses direct Lexue base URL for inner mode', 0, () => {

@@ -10,6 +10,30 @@ import { normalizeSchoolTermCode } from './termUtils';
 
 export interface ScheduleFilesCtx {
   filesDir: string;
+  files?: ScheduleFileAccess;
+}
+
+export interface ScheduleFileAccess {
+  exists(path: string): boolean;
+  mkdir(path: string): void;
+  read(path: string): string;
+  replace(path: string, text: string): void;
+}
+
+class LocalScheduleFiles implements ScheduleFileAccess {
+  exists(path: string): boolean { return fs.accessSync(path); }
+  mkdir(path: string): void { fs.mkdirSync(path); }
+  read(path: string): string { return fs.readTextSync(path); }
+  replace(path: string, text: string): void {
+    const temporary = path + '.tmp';
+    const bytes = new util.TextEncoder().encodeInto(text);
+    const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.READ_WRITE);
+    try {
+      if (fs.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('课表写入不完整');
+      fs.fsyncSync(file.fd);
+    } finally { fs.closeSync(file); }
+    fs.renameSync(temporary, path);
+  }
 }
 
 const ROOT_DIR = 'bit101/school_schedule';
@@ -17,6 +41,16 @@ const COURSES_FILE = 'courses.json';
 const EXAMS_FILE = 'exams.json';
 const CUSTOM_FILE = 'custom_schedules.json';
 const SCHEDULE_INFO_FILE = 'schedule_info.json';
+const SNAPSHOT_FILE = 'snapshot-v1.json';
+
+export interface ScheduleSnapshot {
+  schema: number;
+  owner: string;
+  coursesTerm?: string;
+  info: ScheduleCacheInfo | null;
+  courses: CourseScheduleItem[];
+  exams: ExamScheduleItem[];
+}
 
 export interface ScheduleCacheInfo {
   term: string;
@@ -248,8 +282,10 @@ export function createValidatedCustomSchedule(input: CustomScheduleFormInput): C
 export class ScheduleLocalStore {
   private logger = new Logger('ScheduleLocalStore');
   private readonly rootDir: string;
+  private readonly files: ScheduleFileAccess;
 
   constructor(ctx: ScheduleFilesCtx) {
+    this.files = ctx.files ?? new LocalScheduleFiles();
     const base = ctx.filesDir.endsWith('/') ? ctx.filesDir.slice(0, ctx.filesDir.length - 1) : ctx.filesDir;
     const bit101Dir = this.join(base, 'bit101');
     this.ensureDir(bit101Dir);
@@ -262,11 +298,7 @@ export class ScheduleLocalStore {
   }
 
   private exists(path: string): boolean {
-    try {
-      return fs.accessSync(path);
-    } catch (_) {
-      return false;
-    }
+    return this.files.exists(path);
   }
 
   private ensureDir(dir: string): void {
@@ -274,9 +306,10 @@ export class ScheduleLocalStore {
       return;
     }
     try {
-      fs.mkdirSync(dir);
+      this.files.mkdir(dir);
     } catch (error) {
       this.logger.warn('mkdir failed:', dir, error);
+      throw error;
     }
   }
 
@@ -289,67 +322,87 @@ export class ScheduleLocalStore {
       return '[]';
     }
     try {
-      return fs.readTextSync(path);
+      return this.files.read(path);
     } catch (error) {
       this.logger.warn('read failed:', path, error);
-      return '[]';
+      throw error;
     }
   }
 
   private writeJson(path: string, value: Object): void {
     try {
-      const encoder = new util.TextEncoder();
-      const bytes = encoder.encodeInto(JSON.stringify(value));
-      const fd = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.READ_WRITE);
-      try {
-        fs.writeSync(fd.fd, bytes.buffer);
-        fs.fsyncSync(fd.fd);
-      } finally {
-        try {
-          fs.closeSync(fd);
-        } catch (_) {
-        }
-      }
+      this.files.replace(path, JSON.stringify(value));
     } catch (error) {
       this.logger.error('write failed:', path, error);
+      throw error;
     }
   }
 
-  loadCourses(): CourseScheduleItem[] {
-    return parseCourseScheduleItemsJson(this.readText(this.path(COURSES_FILE)));
+  loadSnapshot(): ScheduleSnapshot {
+    if (this.exists(this.path(SNAPSHOT_FILE))) {
+      const snapshot = JSON.parse(this.readText(this.path(SNAPSHOT_FILE))) as ScheduleSnapshot;
+      if (snapshot.schema !== 1 || typeof snapshot.owner !== 'string' ||
+        !Array.isArray(snapshot.courses) || !Array.isArray(snapshot.exams) ||
+        (snapshot.info !== null && !parseScheduleCacheInfo(JSON.stringify(snapshot.info)))) {
+        throw new Error('课表快照损坏，请重新同步');
+      }
+      return snapshot;
+    }
+    return { schema: 1, owner: '', info: parseScheduleCacheInfo(this.readText(this.path(SCHEDULE_INFO_FILE))),
+      courses: parseCourseScheduleItemsJson(this.readText(this.path(COURSES_FILE))),
+      exams: parseExamScheduleItemsJson(this.readText(this.path(EXAMS_FILE))) };
+  }
+
+  saveSnapshot(snapshot: ScheduleSnapshot): void {
+    this.writeJson(this.path(SNAPSHOT_FILE), snapshot);
+  }
+
+  loadOwnedSnapshot(owner: string | null): ScheduleSnapshot {
+    const empty: ScheduleSnapshot = { schema: 1, owner: '', info: null, courses: [], exams: [] };
+    if (!owner || !owner.trim()) return empty;
+    const snapshot = this.loadSnapshot();
+    // Neither a logged-in account nor a legacy filename proves who fetched the rows.
+    return snapshot.owner === owner ? snapshot : empty;
+  }
+
+  clearSchoolSnapshot(): void {
+    // A committed empty snapshot also prevents fallback to the unowned legacy files.
+    this.saveSnapshot({ schema: 1, owner: '', info: null, courses: [], exams: [] });
+  }
+
+  loadCourses(owner: string | null = null): CourseScheduleItem[] {
+    return this.loadOwnedSnapshot(owner).courses;
   }
 
   saveCourses(items: CourseScheduleItem[]): void {
-    this.writeJson(this.path(COURSES_FILE), items);
+    const snapshot = this.loadSnapshot();
+    snapshot.courses = items;
+    snapshot.coursesTerm = items.length > 0 ? items[0].term : snapshot.info?.term;
+    this.saveSnapshot(snapshot);
   }
 
-  loadScheduleInfo(): ScheduleCacheInfo | null {
-    return parseScheduleCacheInfo(this.readText(this.path(SCHEDULE_INFO_FILE)));
+  loadScheduleInfo(owner: string | null = null): ScheduleCacheInfo | null {
+    return this.loadOwnedSnapshot(owner).info;
   }
 
   saveScheduleInfo(info: ScheduleCacheInfo): void {
-    this.writeJson(this.path(SCHEDULE_INFO_FILE), info);
+    const snapshot = this.loadSnapshot();
+    snapshot.info = info;
+    this.saveSnapshot(snapshot);
   }
 
-  hasCachedCourses(term: string): boolean {
-    if (!this.exists(this.path(COURSES_FILE))) return false;
-    try {
-      const rows = JSON.parse(fs.readTextSync(this.path(COURSES_FILE))) as Object;
-      if (!Array.isArray(rows)) return false;
-      // An empty successful response is also a cache hit, for the recorded term.
-      if (rows.length === 0) return this.loadScheduleInfo()?.term === term;
-      return parseCourseScheduleItemsJson(JSON.stringify(rows)).some((item) => item.term === term);
-    } catch (_) {
-      return false;
-    }
+  hasCachedCourses(term: string, owner: string | null = null): boolean {
+    return this.loadOwnedSnapshot(owner).coursesTerm === term;
   }
 
-  loadExams(): ExamScheduleItem[] {
-    return parseExamScheduleItemsJson(this.readText(this.path(EXAMS_FILE)));
+  loadExams(owner: string | null = null): ExamScheduleItem[] {
+    return this.loadOwnedSnapshot(owner).exams;
   }
 
   saveExams(items: ExamScheduleItem[]): void {
-    this.writeJson(this.path(EXAMS_FILE), items);
+    const snapshot = this.loadSnapshot();
+    snapshot.exams = items;
+    this.saveSnapshot(snapshot);
   }
 
   loadCustomSchedules(): CustomScheduleItem[] {

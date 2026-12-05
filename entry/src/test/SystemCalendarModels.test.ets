@@ -1,4 +1,5 @@
 import { describe, it, expect } from '@ohos/hypium';
+import { AuthFlowError } from '../main/ets/services/auth/AuthFailure';
 import {
   buildScheduleCalendarEventDrafts,
   formatSystemCalendarSyncMessage,
@@ -191,6 +192,25 @@ export default function systemCalendarModelsTest() {
       expect(result.failed).assertEqual(0);
       expect(writer.added.length).assertEqual(1);
       expect(writer.added[0]).assertEqual('bit101:exam:e1');
+    });
+    it('stops an old account export after an asynchronous calendar lookup', 0, async () => {
+      class Writer implements SystemCalendarEventWriter {
+        active: boolean = true;
+        writes: number = 0;
+        async hasEvent(identifier: string, startTime: number, endTime: number): Promise<boolean> {
+          this.active = false; return false;
+        }
+        async addEvent(draft: SystemCalendarEventDraft): Promise<number> { this.writes++; return 1; }
+      }
+      const writer = new Writer(); let cancelled = false;
+      const drafts = buildScheduleCalendarEventDrafts({ exams: [exam('e1', '2026-06-20', '09:00', '11:00')],
+        customSchedules: [] });
+      try {
+        await syncSystemCalendarEventDrafts(writer, drafts, async () => {
+          if (!writer.active) throw new AuthFlowError('interaction_cancelled', 'fixture');
+        });
+      } catch (error) { cancelled = error instanceof AuthFlowError && error.kind === 'interaction_cancelled'; }
+      expect(cancelled).assertTrue(); expect(writer.writes).assertEqual(0);
     });
   });
 }

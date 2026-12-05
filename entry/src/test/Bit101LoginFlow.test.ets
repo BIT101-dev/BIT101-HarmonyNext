@@ -63,6 +63,31 @@ class FakeAuth implements Bit101LoginFlowAuth {
 
 export default function bit101LoginFlowTest() {
   describe('BIT101 login flow', () => {
+    it('stops automatic identity login before register when foreground is lost', 0, async () => {
+      const auth = new FakeAuth();
+      let checks = 0; let failed = false;
+      try {
+        await loginBit101AndVerifyWebvpn(auth, { sid: 'fixture', password: 'fixture',
+          isActive: () => ++checks === 1 }, false);
+      } catch (_) { failed = true; }
+      expect(failed).assertTrue();
+      expect(auth.calls.length).assertEqual(1);
+      expect(auth.calls[0].startsWith('loginViaWebVpnVerifyStaged:')).assertTrue();
+    });
+    it('sends a verified digest without hashing it again and rejects malformed tokens', 0, async () => {
+      const http = new AuthHttpFixture();
+      const auth = new AuthRepository({ http });
+      const digest = '8fe4c11451281c094a6578e6ddbf5eed';
+      expect(await auth.loginBit101DigestStaged(' fixture ', digest)).assertEqual('fixture-session');
+      expect((http.calls[0].json as Record<string, Object>)['password']).assertEqual(digest);
+      expect((http.calls[0].json as Record<string, Object>)['sid']).assertEqual('fixture');
+      for (const raw of ['{}', '{"fake_cookie":{}}', '{"fake_cookie":" "}']) {
+        http.response = raw;
+        let failed = false;
+        try { await auth.loginBit101DigestStaged('fixture', digest); } catch (_) { failed = true; }
+        expect(failed).assertTrue();
+      }
+    });
     it('exchanges verification token and code with loginMode without persisting staged cookies', 0, async () => {
       const http = new AuthHttpFixture();
       const auth = new AuthRepository({ http });

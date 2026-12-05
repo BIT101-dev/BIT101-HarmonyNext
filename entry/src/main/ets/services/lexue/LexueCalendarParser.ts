@@ -46,11 +46,14 @@ function parseIcsDateTime(value: string): number | undefined {
   const second = hasTime ? parseInt(m[7], 10) : 0;
   const isUtc = m[8] === 'Z';
 
+  const date = isUtc ? new Date(Date.UTC(year, month, day, hour, minute, second)) :
+    new Date(year, month, day, hour, minute, second);
   if (isUtc) {
-    return Date.UTC(year, month, day, hour, minute, second);
-  }
-  // 当成本地时间（设备一般是 Asia/Shanghai）
-  return new Date(year, month, day, hour, minute, second).getTime();
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month || date.getUTCDate() !== day ||
+      date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) return undefined;
+  } else if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day ||
+    date.getHours() !== hour || date.getMinutes() !== minute || date.getSeconds() !== second) return undefined;
+  return date.getTime();
 }
 
 export function parseLexueIcs(icsText: string): LexueCalendarEvent[] {
@@ -76,7 +79,7 @@ export function parseLexueIcs(icsText: string): LexueCalendarEvent[] {
         const startTime = startRaw ? parseIcsDateTime(startRaw) : undefined;
         const endTime = endRaw ? parseIcsDateTime(endRaw) : undefined;
 
-        if (uid && startTime != null) {
+        if (uid && startTime != null && (!endRaw || endTime != null && endTime >= startTime)) {
           events.push({
             uid,
             title,

@@ -2,6 +2,9 @@ import preferences from '@ohos.data.preferences';
 import { guardAsyncStorage } from './storageGuard';
 import type { PeriodTime } from '../jw/periodTimes';
 import { PeriodTimesStore } from '../jw/periodTimesStore';
+import { ScheduleLocalStore } from '../schoolSchedule/ScheduleLocalStore';
+import { TokenStore } from './tokenStore';
+import { authenticationSession } from '../auth/AuthenticationSession';
 import {
   DEFAULT_SCHEDULE_DISPLAY_SETTINGS,
   normalizeScheduleDisplaySettings,
@@ -64,12 +67,9 @@ export class CourseScheduleSettingsStore {
 
   async load(): Promise<ScheduleDisplaySettings> {
     const pref = await this.getPref();
-    const currentTerm = await guardAsyncStorage('CourseScheduleSettingsStore.load.currentTerm', async () =>
-      String(await pref.get(KEY_CURRENT_TERM, DEFAULT_SCHEDULE_DISPLAY_SETTINGS.currentTerm)),
-    );
-    const firstDayISO = await guardAsyncStorage('CourseScheduleSettingsStore.load.firstDayISO', async () =>
-      String(await pref.get(KEY_FIRST_DAY_ISO, DEFAULT_SCHEDULE_DISPLAY_SETTINGS.firstDayISO)),
-    );
+    // Legacy preferences carry no owner. Only the owned committed snapshot supplies dates.
+    let currentTerm = '';
+    let firstDayISO = '';
     const showSaturday = await guardAsyncStorage('CourseScheduleSettingsStore.load.showSaturday', async () =>
       Boolean(await pref.get(KEY_SHOW_SATURDAY, DEFAULT_SCHEDULE_DISPLAY_SETTINGS.showSaturday)),
     );
@@ -92,6 +92,12 @@ export class CourseScheduleSettingsStore {
       Boolean(await pref.get(KEY_SHOW_EXAM_INFO, DEFAULT_SCHEDULE_DISPLAY_SETTINGS.showExamInfo)),
     );
 
+    const filesDir = String(this.getAbilityContextOrThrow().filesDir ?? '');
+    const info = await authenticationSession.serialize(async () => {
+      const owner = await new TokenStore().getUsername();
+      return filesDir ? new ScheduleLocalStore({ filesDir }).loadScheduleInfo(owner) : null;
+    });
+    if (info) { currentTerm = info.term; firstDayISO = info.firstDayISO; }
     return normalizeScheduleDisplaySettings({
       currentTerm,
       firstDayISO,
@@ -110,8 +116,6 @@ export class CourseScheduleSettingsStore {
     const normalized = normalizeScheduleDisplaySettings(settings);
     const pref = await this.getPref();
     await guardAsyncStorage('CourseScheduleSettingsStore.save', async () => {
-      await pref.put(KEY_CURRENT_TERM, normalized.currentTerm);
-      await pref.put(KEY_FIRST_DAY_ISO, normalized.firstDayISO);
       await pref.put(KEY_SHOW_SATURDAY, normalized.showSaturday);
       await pref.put(KEY_SHOW_SUNDAY, normalized.showSunday);
       await pref.put(KEY_SHOW_BORDER, normalized.showBorder);
@@ -132,25 +136,34 @@ export class CourseScheduleSettingsStore {
   async saveCurrentTerm(value: string): Promise<ScheduleDisplaySettings> {
     const current = await this.load();
     const next = normalizeScheduleDisplaySettings({ ...current, currentTerm: value });
-    await this.save(next);
+    await this.saveTermInfo(next.currentTerm, next.firstDayISO);
     return next;
   }
 
   async saveTermInfo(term: string, firstDayISO: string): Promise<void> {
-    const pref = await this.getPref();
-    await guardAsyncStorage('CourseScheduleSettingsStore.saveTermInfo', async () => {
-      await pref.put(KEY_CURRENT_TERM, term);
-      await pref.put(KEY_FIRST_DAY_ISO, firstDayISO);
-      await pref.flush();
+    const filesDir = String(this.getAbilityContextOrThrow().filesDir ?? '');
+    if (!filesDir) throw new Error('无法获取应用文件目录');
+    const revision = authenticationSession.current();
+    const identity = new TokenStore();
+    const owner = await identity.getUsername();
+    await authenticationSession.commit(revision, async () => {
+      if (await identity.getUsername() !== owner) throw new Error('校园账号已改变，请重新设置');
+      authenticationSession.assertCurrent(revision);
+      if (!owner) throw new Error('请先连接校园账号');
+      const store = new ScheduleLocalStore({ filesDir });
+      const snapshot = store.loadOwnedSnapshot(owner);
+      snapshot.owner = owner;
+      snapshot.info = { term, firstDayISO };
+      store.saveSnapshot(snapshot);
+      AppStorage.setOrCreate(COURSE_SCHEDULE_APP_CURRENT_TERM, term);
+      AppStorage.setOrCreate(COURSE_SCHEDULE_APP_FIRST_DAY_ISO, firstDayISO);
     });
-    AppStorage.setOrCreate(COURSE_SCHEDULE_APP_CURRENT_TERM, term);
-    AppStorage.setOrCreate(COURSE_SCHEDULE_APP_FIRST_DAY_ISO, firstDayISO);
   }
 
   async saveFirstDayISO(value: string): Promise<ScheduleDisplaySettings> {
     const current = await this.load();
     const next = normalizeScheduleDisplaySettings({ ...current, firstDayISO: value });
-    await this.save(next);
+    await this.saveTermInfo(next.currentTerm, next.firstDayISO);
     return next;
   }
 

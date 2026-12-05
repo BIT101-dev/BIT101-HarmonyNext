@@ -89,6 +89,11 @@ export class RcpSession {
     return this.fetch('GET', url, options);
   }
 
+  protected buildUrl(url: string): string {
+    if (isAbsoluteUrl(url) || !this.baseUrl) return url;
+    return this.baseUrl.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
+  }
+
   async post(
     url: string,
     body?: string | ArrayBuffer | Uint8Array | Record<string, unknown>,

@@ -1,6 +1,7 @@
 import { uiBack, uiShowToast } from '../../utils/uiContextBridge';
 import { refreshDdlSubscribeUrl, syncDdlFromLexue } from '../../services/deadline/DdlSyncService';
-import { doOperationRequiresLogin, LoginHealthService } from '../../services/auth/LoginHealthService';
+import { AuthFlowError } from '../../services/auth/AuthFailure';
+import { authenticationSession } from '../../services/auth/AuthenticationSession';
 import { Logger } from '../../utils/Logger';
 import {
   applyDdlDisplaySettingsToAppStorage,
@@ -31,7 +32,8 @@ struct DDLSettingPage {
   @StorageProp('current_username') currentUsername: string = '';
   private logger: Logger = new Logger('DDLSettingPage');
   private settingsStore: DdlSettingsStore = new DdlSettingsStore();
-  private loginHealthService: LoginHealthService = new LoginHealthService();
+  private pageRevision: number = 0;
+  private stopIdentityObserver: (() => void) | null = null;
 
   // Loading States
   @State isUpdatingLexueCalendarUrl: boolean = false;
@@ -84,7 +86,14 @@ struct DDLSettingPage {
     customStyle: true
   });
 
+  aboutToDisappear(): void {
+    this.pageRevision++;
+    if (this.stopIdentityObserver) this.stopIdentityObserver();
+    this.stopIdentityObserver = null;
+  }
+
   aboutToAppear(): void {
+    this.stopIdentityObserver = authenticationSession.observeIdentity(() => { this.pageRevision++; });
     this.loadDisplaySettings();
   }
 
@@ -180,18 +189,17 @@ struct DDLSettingPage {
     if (toastPolicy.showStartToast) {
       uiShowToast(this.getUIContext(), { message: "正在获取订阅链接..." });
     }
+    const revision = this.pageRevision;
     try {
-      await doOperationRequiresLogin<string>(
-        async (): Promise<string> => await refreshDdlSubscribeUrl(this.currentUsername),
-        async () => await this.loginHealthService.checkLogin(),
-        'core',
-      );
+      await refreshDdlSubscribeUrl(this.currentUsername, () => revision === this.pageRevision);
+      if (revision !== this.pageRevision) return;
       if (toastPolicy.showResultToast) {
         uiShowToast(this.getUIContext(), {
           message: buildDdlSettingsResultToast('refreshSubscribeUrl', true),
         });
       }
     } catch (err) {
+      if (revision !== this.pageRevision || err instanceof AuthFlowError && err.kind === 'interaction_cancelled') return;
       this.logger.error('refresh DDL subscribe URL failed', err);
       if (toastPolicy.showResultToast) {
         uiShowToast(this.getUIContext(), {
@@ -212,18 +220,17 @@ struct DDLSettingPage {
     if (toastPolicy.showStartToast) {
       uiShowToast(this.getUIContext(), { message: "正在拉取日程..." });
     }
+    const revision = this.pageRevision;
     try {
-      await doOperationRequiresLogin<number>(
-        async (): Promise<number> => await syncDdlFromLexue(this.currentUsername),
-        async () => await this.loginHealthService.checkLogin(),
-        'core',
-      );
+      await syncDdlFromLexue(this.currentUsername, () => revision === this.pageRevision);
+      if (revision !== this.pageRevision) return;
       if (toastPolicy.showResultToast) {
         uiShowToast(this.getUIContext(), {
           message: buildDdlSettingsResultToast('refreshLexueCalendar', true),
         });
       }
     } catch (err) {
+      if (revision !== this.pageRevision || err instanceof AuthFlowError && err.kind === 'interaction_cancelled') return;
       this.logger.error('sync DDL from Lexue failed', err);
       if (toastPolicy.showResultToast) {
         uiShowToast(this.getUIContext(), {

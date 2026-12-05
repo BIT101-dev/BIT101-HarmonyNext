@@ -1,6 +1,12 @@
-import RcpSession, { RcpResponseData } from '../../core/network/rcpSession';
+import { TeachingCenterPool } from '../school/TeachingCenterPool';
+import { TeachingCenterRecovery, runTeachingCenterOperation, runTeachingCenterWithSession, TeachingCenterResult } from '../school/TeachingCenterRecovery';
+import { TeachingCenterScope, TeachingCenterIdentityReader } from '../school/TeachingCenterScope';
+import { teachingCenterJson, requireTeachingCenterRows, TeachingCenterError } from '../school/TeachingCenterResponse';
+import { prepareTeachingCenter } from '../school/TeachingCenterWarmup';
+import RcpSession from '../../core/network/rcpSession';
 import SimpleCookieJar, { CookieDump } from '../../core/network/cookieJar';
 import { Logger } from '../../utils/Logger';
+import { AuthFlowError } from '../auth/AuthFailure';
 import { LexueCookieStore } from '../storage/LexueCookieStore';
 import { SchoolCookieStore } from '../storage/SchoolCookieStore';
 import type { SchoolLoginMode } from '../school/SchoolAuthTypes';
@@ -113,6 +119,57 @@ export interface FreeClassroomRepositoryOptions {
   debug?: boolean;
   cookieDump?: CookieDump;
   timeoutMs?: number;
+  client?: RcpSession;
+  identityReader?: TeachingCenterIdentityReader;
+  recovery?: TeachingCenterRecovery | null;
+  teachingPool?: TeachingCenterPool;
+  clientFactory?: (jar: SimpleCookieJar) => RcpSession;
+  cookieLoader?: (mode: SchoolLoginMode) => Promise<CookieDump | null>;
+  routeRepository?: (mode: SchoolLoginMode) => FreeClassroomRepository;
+}
+
+interface ClassroomDay { XNXQDM: string; ZC: string; XQ: string; RQ: string; }
+interface SchoolClassroomData {
+  rows?: Record<string, Object>[];
+  totalSize?: string | number;
+  ZC?: string | number;
+  XQJ?: string | number;
+}
+interface SchoolClassroomEnvelope { datas?: Record<string, SchoolClassroomData>; }
+interface BuildingFilter { name: string; caption: string; builder: string; linkOpt: string; value: string; }
+interface ClassroomDayCache { key: string; day: ClassroomDay; }
+
+export function validateClassroomDate(date: string): void {
+  const parsed = new Date(date + 'T00:00:00');
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date) || !Number.isFinite(parsed.getTime()) ||
+    parsed.getFullYear() !== Number(date.slice(0, 4)) || parsed.getMonth() + 1 !== Number(date.slice(5, 7)) ||
+    parsed.getDate() !== Number(date.slice(8, 10))) throw new TeachingCenterError('format', '查询日期无效');
+}
+
+export function validateClassroomTimes(times: PeriodTime[]): void {
+  if (!times.length || times.length > 13) throw new TeachingCenterError('format', '课程节次时间表为空或无效');
+  let previousEnd = -1;
+  for (const time of times) {
+    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time.start) ||
+      !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time.end)) throw new TeachingCenterError('format', '课程节次时间无效');
+    const start = parseClockMinutes(time.start); const end = parseClockMinutes(time.end);
+    if (end <= start || start < previousEnd) throw new TeachingCenterError('format', '课程节次时间无效');
+    previousEnd = end;
+  }
+}
+
+export function validateClassroomOccupancy(rooms: ClassroomInfo[], count: number): void {
+  for (const room of rooms) {
+    if (!room.classroomName || room.busyTimeStr !== null && typeof room.busyTimeStr !== 'string') {
+      throw new TeachingCenterError('format', '教室占用数据无效');
+    }
+    for (const text of (room.busyTimeStr ?? '').split(',').filter(value => value.trim().length > 0)) {
+      const value = Number(text.trim());
+      if (!/^[0-9]+$/.test(text.trim()) || !Number.isInteger(value) || value < 1 || value > count) {
+        throw new TeachingCenterError('format', '教室占用节次超出时间表范围');
+      }
+    }
+  }
 }
 
 function clampPeriod(n: number): number {
@@ -141,7 +198,9 @@ function parseClockMinutes(text: string): number {
   const hour = Number(parts[0]);
   const minute = Number(parts[1]);
   if (!Number.isFinite(hour) || !Number.isFinite(minute)) return 0;
-  return Math.max(0, Math.min(1439, Math.floor(hour) * 60 + Math.floor(minute)));
+  const seconds = parts.length > 2 ? Number(parts[2]) : 0;
+  return Math.max(0, Math.min(1439 + 59 / 60,
+    Math.floor(hour) * 60 + Math.floor(minute) + (Number.isFinite(seconds) ? Math.max(0, Math.min(59, seconds)) / 60 : 0)));
 }
 
 function formatClockMinutes(minutes: number): string {
@@ -164,14 +223,6 @@ function formatDurationSeconds(seconds: number): string {
   return `${hours} 小时${minutes === 0 ? '' : ` ${minutes} 分钟`}`;
 }
 
-function parseJson<T>(text: string, label: string): T {
-  try {
-    return JSON.parse(text) as T;
-  } catch (e) {
-    throw new Error(`${label} response is not JSON: ${String(e)}`);
-  }
-}
-
 function toFormUrlEncoded(fields: Record<string, string>): string {
   const keys = Object.keys(fields);
   const parts: string[] = [];
@@ -180,13 +231,6 @@ function toFormUrlEncoded(fields: Record<string, string>): string {
     parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(fields[key]));
   }
   return parts.join('&');
-}
-
-function assertOk(resp: RcpResponseData, label: string): void {
-  if (resp.statusCode < 200 || resp.statusCode >= 300) {
-    const preview = (resp.bodyText || '').replace(/\s+/g, ' ').slice(0, 180);
-    throw new Error(`${label} HTTP ${resp.statusCode}: ${preview}`);
-  }
 }
 
 function mapCampusRows(rows: CampusApiRow[]): CampusInfo[] {
@@ -246,7 +290,11 @@ export function guessCurrentSchoolTermCode(now: Date = new Date()): string {
 
 export function resolveFreeClassroomTermCode(scheduleCurrentTerm: string, now: Date = new Date()): string {
   const trimmed = scheduleCurrentTerm.trim();
-  return trimmed.length > 0 ? trimmed : guessCurrentSchoolTermCode(now);
+  if (!/^([0-9]{4})-([0-9]{4})-[12]$/.test(trimmed) ||
+    Number(trimmed.slice(5, 9)) !== Number(trimmed.slice(0, 4)) + 1) {
+    throw new TeachingCenterError('format', '教学中心未返回有效的当前学期');
+  }
+  return trimmed;
 }
 
 export function visibleFreeClassroomBuildingsForSelectedCampus(
@@ -415,7 +463,7 @@ export function computeClassroomBusyStatus(
   for (let i = 0; i < periodTimes.length; i++) {
     const start = parseClockMinutes(periodTimes[i].start);
     const end = parseClockMinutes(periodTimes[i].end);
-    if (nowMinutes >= start && nowMinutes <= end) {
+    if (nowMinutes >= start && nowMinutes < end) {
       activeIndex = i;
       break;
     }
@@ -436,7 +484,7 @@ export function computeClassroomBusyStatus(
       }
       const gapMinutes = parseClockMinutes(periodTimes[nextIndex].start) -
         parseClockMinutes(periodTimes[lastBusyIndex].end);
-      if (gapMinutes > thresholdMinutes) {
+      if (gapMinutes > 0 && gapMinutes >= thresholdMinutes) {
         break;
       }
       lastBusyIndex = nextIndex;
@@ -514,8 +562,13 @@ export class FreeClassroomRepository {
   private readonly debug: boolean;
   private readonly jar: SimpleCookieJar;
   private readonly client: RcpSession;
+  private readonly scope: TeachingCenterScope;
+  private readonly options: FreeClassroomRepositoryOptions;
+  private dayCache: ClassroomDayCache | null = null;
 
   constructor(options?: FreeClassroomRepositoryOptions) {
+    this.options = options ?? {};
+    this.scope = new TeachingCenterScope(options?.identityReader, options?.teachingPool);
     this.mode = options?.mode || 'webvpn';
     const defaultBase = this.mode === 'inner' ? JXZXEHALLAPP_INNER_BASE : JXZXEHALLAPP_WEBVPN_BASE;
     this.baseUrl = (options?.baseUrl || defaultBase).replace(/\/+$/, '');
@@ -524,7 +577,7 @@ export class FreeClassroomRepository {
     if (options?.cookieDump) {
       this.jar.restoreFromDump(options.cookieDump);
     }
-    this.client = new RcpSession({
+    this.client = options?.clientFactory ? options.clientFactory(this.jar) : options?.client ?? new RcpSession({
       baseUrl: this.baseUrl,
       debug: this.debug,
       timeoutMs: options?.timeoutMs || 15000,
@@ -537,90 +590,246 @@ export class FreeClassroomRepository {
   }
 
   async restoreWebvpnCookiesFromStorage(): Promise<void> {
+    if (this.options.cookieLoader) {
+      this.jar.restoreFromDump(await this.options.cookieLoader(this.mode) ?? []);
+      return;
+    }
     const schoolStore = new SchoolCookieStore(this.mode);
     const lexueStore = new LexueCookieStore('webvpn');
     const dump = await schoolStore.loadCookieDump() ?? (this.mode === 'webvpn' ? await lexueStore.loadCookieDump() : null);
-    if (dump) {
-      this.jar.restoreFromDump(dump);
-    }
+    this.jar.restoreFromDump(dump ?? []);
   }
 
   getCookieDump(): CookieDump {
     return this.jar.dump();
   }
 
-  private async warmup(): Promise<void> {
-    await this.client.get('/jwapp/sys/funauthapp/api/getAppConfig/wdkbby-5959167891382285.do');
-    await this.client.get('/jwapp/i18n.do', {
-      query: {
-        appName: 'wdkbby',
-        EMAP_LANG: 'zh',
-      },
-    });
+  private forMode(mode: SchoolLoginMode): FreeClassroomRepository {
+    if (mode === this.mode) return this;
+    if (this.options.routeRepository) return this.options.routeRepository(mode);
+    return new FreeClassroomRepository({ ...this.options, mode, baseUrl: undefined, cookieDump: undefined });
+  }
+
+  private async warmup(assertActive: () => void): Promise<void> {
+    await prepareTeachingCenter(this.client, this.baseUrl, 'kxjasbyMobile', assertActive);
   }
 
   async getCampusInfos(): Promise<CampusInfo[]> {
-    await this.warmup();
-    const resp = await this.client.get('/jwapp/sys/kxjasbyMobile/modules/jxllb/ggzdpx.do', {
-      query: {
-        dicCode: 48682,
-        SFSY: '1',
-        order: '+DM',
-      },
-    });
-    assertOk(resp, 'getCampusInfos');
-    const parsed = parseJson<CampusApiResponse>(resp.bodyText, 'getCampusInfos');
-    const rows = parsed.datas?.ggzdpx?.rows || [];
-    if (this.debug) {
-      logger.info('campus count =', rows.length);
-    }
-    return mapCampusRows(rows);
+    return (await this.getCampusInfosWithSession()).value;
+  }
+
+  async getCampusInfosWithSession(isActive: () => boolean = () => true): Promise<TeachingCenterResult<CampusInfo[]>> {
+    return runTeachingCenterWithSession(this.mode, async mode => {
+      const repo = this.forMode(mode);
+      return repo.getCampusInfosOnce(isActive);
+    }, this.options.recovery);
+  }
+
+  private async getCampusInfosOnce(isActive: () => boolean): Promise<CampusInfo[]> {
+    const guard = (scopeActive: () => void): void => {
+      scopeActive();
+      if (!isActive()) throw new AuthFlowError('interaction_cancelled', '已取消校区查询');
+    };
+    return this.scope.run(this.jar, this.mode + ':' + this.baseUrl,
+      async () => { await this.restoreWebvpnCookiesFromStorage(); },
+      async (active) => { await this.warmup(() => guard(active)); }, async (active) => {
+        const assertActive = (): void => { guard(active); };
+        assertActive();
+        const resp = await this.client.get('/jwapp/sys/kxjasbyMobile/modules/jxllb/ggzdpx.do', {
+          query: {
+            dicCode: 48682,
+            SFSY: '1',
+            order: '+DM',
+          },
+        });
+      assertActive();
+      const parsed = teachingCenterJson<CampusApiResponse>(resp);
+      const rows = requireTeachingCenterRows(parsed.datas?.ggzdpx?.rows);
+      if (this.debug) {
+        logger.info('campus count =', rows.length);
+      }
+      return mapCampusRows(rows);
+      }, { app: 'kxjasbyMobile', baseUrl: this.baseUrl, client: this.client, isActive });
   }
 
   async getBuildingInfos(campusCode?: string): Promise<BuildingInfo[]> {
-    await this.warmup();
-    const query: Record<string, string> = {};
-    if (campusCode && campusCode.length > 0) {
-      query.XXXQDM = campusCode;
-    }
-    const resp = await this.client.get('/jwapp/sys/kxjasbyMobile/modules/jxllb/cxjxl.do', { query });
-    assertOk(resp, 'getBuildingInfos');
-    const parsed = parseJson<BuildingApiResponse>(resp.bodyText, 'getBuildingInfos');
-    const rows = parsed.datas?.cxjxl?.rows || [];
-    if (this.debug) {
-      logger.info('building count =', rows.length, 'campusCode =', campusCode || '(all)');
-    }
-    return mapBuildingRows(rows);
+    return (await this.getBuildingInfosWithSession(campusCode)).value;
+  }
+
+  async getBuildingInfosWithSession(campusCode?: string,
+    isActive: () => boolean = () => true): Promise<TeachingCenterResult<BuildingInfo[]>> {
+    return runTeachingCenterWithSession(this.mode, async mode => {
+      const repo = this.forMode(mode);
+      return repo.getBuildingInfosOnce(campusCode, isActive);
+    }, this.options.recovery);
+  }
+
+  private async getBuildingInfosOnce(campusCode: string | undefined, isActive: () => boolean): Promise<BuildingInfo[]> {
+    const guard = (scopeActive: () => void): void => {
+      scopeActive();
+      if (!isActive()) throw new AuthFlowError('interaction_cancelled', '已取消教学楼查询');
+    };
+    return this.scope.run(this.jar, this.mode + ':' + this.baseUrl,
+      async () => { await this.restoreWebvpnCookiesFromStorage(); },
+      async (active) => { await this.warmup(() => guard(active)); }, async (active) => {
+        const assertActive = (): void => { guard(active); };
+        const query: Record<string, string> = {};
+        if (campusCode && campusCode.length > 0) {
+          query.XXXQDM = campusCode;
+        }
+        assertActive();
+        const resp = await this.client.get('/jwapp/sys/kxjasbyMobile/modules/jxllb/cxjxl.do', { query });
+        assertActive();
+        const parsed = teachingCenterJson<BuildingApiResponse>(resp);
+        const rows = requireTeachingCenterRows(parsed.datas?.cxjxl?.rows);
+        if (this.debug) {
+          logger.info('building count =', rows.length, 'campusCode =', campusCode || '(all)');
+        }
+        return mapBuildingRows(rows);
+      }, { app: 'kxjasbyMobile', baseUrl: this.baseUrl, client: this.client, isActive });
   }
 
   async getClassroomInfos(query: FreeClassroomQuery): Promise<ClassroomInfo[]> {
-    await this.warmup();
-    const params = buildClassroomQueryParams(query);
-    if (this.debug) {
-      logger.info('classroom params =', params);
-    }
-    const resp = await this.client.post(
-      '/jwapp/sys/kxjasbyMobile/kxjasbyController/cxkxjasqk.do',
-      toFormUrlEncoded({
-        XQDM: params.XQDM,
-        JXLDM: params.JXLDM,
-        RQ: params.RQ,
-        XNXQDM: params.XNXQDM,
-        XNDM: params.XNDM,
-      }),
-      {
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-      },
-    );
-    assertOk(resp, 'getClassroomInfos');
-    const parsed = parseJson<ClassroomApiResponse>(resp.bodyText, 'getClassroomInfos');
-    const rows = parsed.datas?.cxkxjasqk?.rows || [];
-    if (this.debug) {
-      logger.info('classroom count =', rows.length, 'buildingId =', query.buildingId);
-    }
-    return mapClassroomRows(rows);
+    return runTeachingCenterOperation(this.mode, async mode => {
+      const repo = this.forMode(mode);
+      return repo.getClassroomInfosOnce(query);
+    }, this.options.recovery);
+  }
+
+  /** Current school calendar and desktop occupancy query share this jar and one recovery budget. */
+  async getCurrentDayClassrooms(buildingId: string, date: string,
+    isActive: () => boolean = () => true): Promise<TeachingCenterResult<ClassroomInfo[]>> {
+    validateClassroomDate(date);
+    if (!buildingId.trim()) throw new TeachingCenterError('format', '教学楼代码为空');
+    return runTeachingCenterWithSession(this.mode, async mode => {
+      const repo = this.forMode(mode);
+      return repo.getCurrentDayClassroomsOnce(buildingId, date, isActive);
+    }, this.options.recovery);
+  }
+
+  private async schoolClassroomQuery(name: string, fields: Record<string, string>,
+    assertActive: () => void): Promise<SchoolClassroomData> {
+    assertActive();
+    const response = await this.client.post('/jwapp/sys/kxjas/modules/kxjas/' + name + '.do',
+      toFormUrlEncoded(fields), { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    assertActive();
+    const data = teachingCenterJson<SchoolClassroomEnvelope>(response).datas?.[name];
+    if (!data) throw new TeachingCenterError('format', '教学中心未返回预期数据：' + name);
+    return data;
+  }
+
+  private async getCurrentDayClassroomsOnce(buildingId: string, date: string, isActive: () => boolean): Promise<ClassroomInfo[]> {
+    const guard = (active: () => void): void => {
+      active();
+      if (!isActive()) throw new AuthFlowError('interaction_cancelled', '已取消空教室查询');
+    };
+    try {
+      return await this.scope.run(this.jar, this.mode + ':' + this.baseUrl + ':kxjas',
+        async () => { await this.restoreWebvpnCookiesFromStorage(); },
+        async active => { await prepareTeachingCenter(this.client, this.baseUrl, 'kxjas', () => guard(active)); },
+        async (scopeActive, context) => {
+          const active = (): void => { guard(scopeActive); };
+          active();
+          const key = JSON.stringify([context.key, date]);
+          let day: ClassroomDay;
+          if (this.dayCache?.key === key) day = this.dayCache.day;
+          else {
+            this.dayCache = null;
+            const current = await this.schoolClassroomQuery('dqxnxqcx', {}, active);
+            const row = requireTeachingCenterRows(current.rows)[0];
+            if (!row) throw new TeachingCenterError('format', '教学中心未返回当前学期');
+            const term = resolveFreeClassroomTermCode(String(row['DM'] ?? ''));
+            const year = String(row['XNDM'] ?? ''); const semester = String(row['XQDM'] ?? '');
+            if (year !== term.slice(0, 9) || semester !== term.slice(-1)) {
+              throw new TeachingCenterError('format', '教学中心学年学期信息不一致');
+            }
+            const week = await this.schoolClassroomQuery('rqzhzcjc', { RQ: date, XN: year, XQ: semester }, active);
+            const number = Number(week.ZC); const weekday = Number(week.XQJ);
+            if (!/^-?[0-9]+$/.test(String(week.ZC ?? '').trim()) || !Number.isInteger(number) ||
+              !Number.isInteger(weekday) || weekday < 1 || weekday > 7) {
+              throw new TeachingCenterError('format', '教学中心未返回日期对应的教学周或星期');
+            }
+            day = { XNXQDM: term, ZC: String(number), XQ: String(weekday), RQ: date };
+            this.dayCache = { key, day };
+          }
+          const filter: BuildingFilter[] = [{ name: 'JXLDM', caption: '教学楼代码', builder: 'equal',
+            linkOpt: 'AND', value: buildingId }];
+          const rooms: ClassroomInfo[] = [];
+          const names: Set<string> = new Set();
+          let previousPage = '';
+          let expectedTotal: number | null = null;
+          for (let page = 1; page <= 100; page++) {
+            active();
+            const data = await this.schoolClassroomQuery('cxjsqk', { XNXQDM: day.XNXQDM, ZC: day.ZC,
+              XQ: day.XQ, RQ: day.RQ, querySetting: JSON.stringify(filter), '*order': '+JASMC',
+              pageSize: '50', pageNumber: String(page) }, active);
+            const rows = requireTeachingCenterRows(data.rows);
+            const signature = JSON.stringify(rows);
+            if (rows.length > 0 && signature === previousPage) throw new TeachingCenterError('format', '教室分页数据重复');
+            previousPage = signature;
+            if (data.totalSize !== undefined && data.totalSize !== null) {
+              const total = Number(data.totalSize);
+              if (String(data.totalSize).trim() === '' || !Number.isInteger(total) || total < 0 ||
+                expectedTotal !== null && expectedTotal !== total) throw new TeachingCenterError('format', '教室分页总数无效');
+              expectedTotal = total;
+            }
+            for (const row of rows) {
+              const name = typeof row['JASMC'] === 'string' ? row['JASMC'] as string : '';
+              if (!name || names.has(name)) throw new TeachingCenterError('format', '教室列表名称缺失或重复');
+              names.add(name);
+              const busy: number[] = [];
+              for (let section = 1; section <= 13; section++) {
+                const cell = row['JC' + section];
+                if (cell !== undefined && cell !== null && typeof cell !== 'string' && typeof cell !== 'number') {
+                  throw new TeachingCenterError('format', '教室占用单元格数据无效');
+                }
+                if (String(cell ?? '').split(',').some(item => item.startsWith('1_'))) busy.push(section);
+              }
+              rooms.push({ classroomName: name, busyTimeStr: busy.length ? busy.join(',') : null });
+            }
+            if (expectedTotal !== null) {
+              if (rooms.length > expectedTotal) throw new TeachingCenterError('format', '教室分页数量不一致');
+              if (rooms.length === expectedTotal) return rooms;
+              if (!rows.length) throw new TeachingCenterError('format', '教室分页数据不完整');
+            } else if (rows.length < 50) return rooms;
+          }
+          throw new TeachingCenterError('format', '教学中心返回的教室分页过多');
+        }, { app: 'kxjas', baseUrl: this.baseUrl, client: this.client, isActive });
+    } catch (error) { this.dayCache = null; throw error; }
+  }
+
+  private async getClassroomInfosOnce(query: FreeClassroomQuery): Promise<ClassroomInfo[]> {
+    return this.scope.run(this.jar, this.mode + ':' + this.baseUrl,
+      async () => { await this.restoreWebvpnCookiesFromStorage(); },
+      async (assertActive) => { await this.warmup(assertActive); }, async (assertActive) => {
+        const params = buildClassroomQueryParams(query);
+        if (this.debug) {
+          logger.info('classroom params =', params);
+        }
+        assertActive();
+        const resp = await this.client.post(
+          '/jwapp/sys/kxjasbyMobile/kxjasbyController/cxkxjasqk.do',
+          toFormUrlEncoded({
+            XQDM: params.XQDM,
+            JXLDM: params.JXLDM,
+            RQ: params.RQ,
+            XNXQDM: params.XNXQDM,
+            XNDM: params.XNDM,
+          }),
+          {
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+          },
+        );
+        assertActive();
+        const parsed = teachingCenterJson<ClassroomApiResponse>(resp);
+        const rows = requireTeachingCenterRows(parsed.datas?.cxkxjasqk?.rows);
+        if (this.debug) {
+          logger.info('classroom count =', rows.length, 'buildingId =', query.buildingId);
+        }
+        return mapClassroomRows(rows);
+      }, { app: 'kxjasbyMobile', baseUrl: this.baseUrl, client: this.client });
   }
 
   async queryFreeClassrooms(

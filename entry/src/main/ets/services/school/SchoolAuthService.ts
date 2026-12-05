@@ -1,5 +1,8 @@
+import { util } from '@kit.ArkTS';
+import { prepareTeachingCenter } from './TeachingCenterWarmup';
+import { TeachingCenterError, validateTeachingCenter } from './TeachingCenterResponse';
 import { Logger } from '../../utils/Logger';
-import RcpSession, { RcpResponseData } from '../../core/network/rcpSession';
+import RcpSession, { RcpResponseData, RcpSessionOptions, RcpRequestOptions } from '../../core/network/rcpSession';
 import SimpleCookieJar, { CookieDump } from '../../core/network/cookieJar';
 import { SchoolCasClient } from './SchoolCasClient';
 import { SchoolServiceResolutionError, SchoolWebvpnLandingError } from './SchoolAuthErrors';
@@ -9,6 +12,7 @@ import type { SchoolLoginMode, SchoolLoginResult } from './SchoolAuthTypes';
 import type { SchoolSessionState } from './SchoolSessionState';
 import type { SmsCodeHandler } from '../auth/SmsChallengeCoordinator';
 import { loginSchoolSsoPassword } from './SchoolSmsProtocol';
+import { assertVerifiedSchoolIdentity } from './SchoolIdentityPolicy';
 
 const logger = new Logger('SchoolAuthService');
 const WEBVPN_PORTAL_ENTRY = 'https://webvpn.bit.edu.cn/login?cas_login=true';
@@ -60,6 +64,39 @@ export interface SchoolAuthServiceOptions {
   debug?: boolean;
   userAgent?: string;
   smsCodeHandler?: SmsCodeHandler;
+  client?: RcpSession;
+  assertActive?: () => void;
+}
+
+class ActiveSchoolClient extends RcpSession {
+  private active: () => void;
+  constructor(options: RcpSessionOptions, active: () => void) { super(options); this.active = active; }
+  async fetch(method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD' | 'OPTIONS' | 'PATCH',
+    url: string, options?: RcpRequestOptions & { body?: any }): Promise<RcpResponseData> {
+    this.active();
+    const response = await super.fetch(method, url, options);
+    this.active();
+    return response;
+  }
+}
+
+export async function setWebvpnFingerprint(client: RcpSession, fingerprint: string,
+  active: () => void = () => {}): Promise<void> {
+  active();
+  const response = await client.get('https://webvpn.bit.edu.cn/set-fingerprint', {
+    query: { fingerprint }, autoRedirect: false,
+  });
+  active();
+  // This handshake precedes SSO: a normal redirect to /login is not session expiry.
+  if (![301, 302, 303, 307, 308].includes(response.statusCode)) validateTeachingCenter(response);
+}
+
+function isTeachingCenterCallbackReferer(response: RcpResponseData, targetName: string): boolean {
+  if (!targetName.startsWith('jxzxehall')) return false;
+  try { validateTeachingCenter(response); } catch (error) {
+    return error instanceof TeachingCenterError && error.kind === 'referer';
+  }
+  return false;
 }
 
 export class SchoolAuthService {
@@ -70,20 +107,25 @@ export class SchoolAuthService {
   private readonly casClient: SchoolCasClient;
   private readonly smsCodeHandler?: SmsCodeHandler;
   private lastTgtUrl?: string;
+  private readonly assertActive: () => void;
+  private identityVerified: boolean = false;
+
+  isIdentityVerified(): boolean { return this.identityVerified; }
 
   constructor(options?: SchoolAuthServiceOptions) {
+    this.assertActive = options?.assertActive ?? (() => {});
     this.debug = !!options?.debug;
     this.userAgent = options?.userAgent ?? DEFAULT_UA;
     this.smsCodeHandler = options?.smsCodeHandler;
     this.jar = new SimpleCookieJar();
-    this.client = new RcpSession({
+    this.client = options?.client ?? new ActiveSchoolClient({
       debug: this.debug,
       timeoutMs: 15000,
       defaultHeaders: {
         'User-Agent': this.userAgent,
       },
       cookieJar: this.jar,
-    });
+    }, this.assertActive);
     this.casClient = new SchoolCasClient(this.userAgent);
   }
 
@@ -108,6 +150,7 @@ export class SchoolAuthService {
   }
 
   async resolveWebvpnPortalService(): Promise<string> {
+    this.assertActive();
     const resp = await this.client.get(WEBVPN_PORTAL_ENTRY, {
       autoRedirect: false,
       collectTimeInfo: false,
@@ -122,6 +165,8 @@ export class SchoolAuthService {
   }
 
   async loginWebvpnPortal(username: string, password: string): Promise<SchoolLoginResult> {
+    this.identityVerified = false;
+    await setWebvpnFingerprint(this.client, util.generateRandomUUID().replace(/-/g, ''), this.assertActive);
     const portalService = await this.resolveWebvpnPortalService();
     const loginResponse = await loginSchoolSsoPassword(
       this.client,
@@ -130,6 +175,10 @@ export class SchoolAuthService {
       portalService,
       this.smsCodeHandler,
     );
+    const callbackLocation = findHeader(loginResponse.headers as Record<string, Object>, 'location');
+    const verifiedCallback = resolveWebvpnCasCallback(String(loginResponse.effectiveUrl ?? ''), callbackLocation);
+    assertVerifiedSchoolIdentity(loginResponse, this.jar.dump(), portalService, verifiedCallback);
+    this.identityVerified = true;
     this.lastTgtUrl = undefined;
     const location = findHeader(loginResponse.headers as Record<string, Object>, 'location');
     if (!location) {
@@ -138,6 +187,7 @@ export class SchoolAuthService {
     const jumpUrl = resolveWebvpnCasCallback(String(loginResponse.effectiveUrl ?? ''), location);
     logger.info('loginWebvpnPortal portalService =', portalService);
 
+    this.assertActive();
     const resp = await this.client.get(jumpUrl, {
       autoRedirect: true,
       collectTimeInfo: false,
@@ -145,6 +195,7 @@ export class SchoolAuthService {
 
     const cookieDump = this.jar.dump();
     const hasPortalTicket = cookieDump.some((c) => c.name === 'wengine_vpn_ticketwebvpn_bit_edu_cn' && !!c.value);
+    this.assertActive();
     const effectiveUrl = String(resp.effectiveUrl ?? '');
     logger.debug('loginWebvpnPortal effectiveUrl =', effectiveUrl, 'cookies =', cookieDump.map((c) => c.name));
 
@@ -171,6 +222,7 @@ export class SchoolAuthService {
     let currentUrl = targetUrl;
 
     for (let i = 0; i < maxRedirects; i++) {
+      this.assertActive();
       const resp = await this.client.get(currentUrl, {
         autoRedirect: false,
         collectTimeInfo: false,
@@ -198,7 +250,9 @@ export class SchoolAuthService {
   }
 
   async loginWebvpnTarget(targetUrl: string, targetName: string, username?: string, password?: string): Promise<SchoolLoginResult> {
+    this.assertActive();
     const targetService = await this.resolveWebvpnTargetService(targetUrl);
+    this.assertActive();
     let st: string;
     if (this.lastTgtUrl) {
       st = await this.casClient.getSt(this.lastTgtUrl, targetService);
@@ -208,6 +262,7 @@ export class SchoolAuthService {
     const jumpUrl = buildWebvpnJumpUrl(targetService, st);
     logger.info('loginWebvpnTarget targetName =', targetName, 'targetService =', targetService);
 
+    this.assertActive();
     const resp = await this.client.get(jumpUrl, {
       autoRedirect: true,
       collectTimeInfo: false,
@@ -216,10 +271,17 @@ export class SchoolAuthService {
       },
     });
 
+    this.assertActive();
     const effectiveUrl = String(resp.effectiveUrl ?? '');
     logger.debug('loginWebvpnTarget effectiveUrl =', effectiveUrl, 'status =', resp.statusCode);
 
-    if (resp.statusCode >= 400) {
+    if (isTeachingCenterCallbackReferer(resp, targetName)) {
+      this.assertActive();
+      // A callback source error is not a successful target session. Verify one
+      // independent entry before allowing callers to retain its cookies.
+      const landing = await this.client.get(targetUrl, { autoRedirect: true });
+      this.assertActive(); validateTeachingCenter(landing);
+    } else if (resp.statusCode >= 400) {
       throw new SchoolWebvpnLandingError(`Target landing failed: ${resp.statusCode}`);
     }
     if (looksLikeCasLoginUrl(effectiveUrl)) {
@@ -237,6 +299,7 @@ export class SchoolAuthService {
 
   private async getServiceTicketFromSsoSession(service: string): Promise<string> {
     const casUrl = `https://sso.bit.edu.cn/cas/login?service=${encodeURIComponent(service)}`;
+    this.assertActive();
     const response = await this.client.get(casUrl, {
       autoRedirect: false,
       collectTimeInfo: false,
@@ -253,6 +316,7 @@ export class SchoolAuthService {
     let currentUrl = targetUrl;
 
     for (let i = 0; i < maxRedirects; i++) {
+      this.assertActive();
       const resp = await this.client.get(currentUrl, {
         autoRedirect: false,
         collectTimeInfo: false,
@@ -276,24 +340,55 @@ export class SchoolAuthService {
     throw new SchoolServiceResolutionError(`Cannot resolve inner target service from ${targetUrl}`);
   }
 
-  async loginInnerTarget(targetUrl: string, targetName: string, username: string, password: string): Promise<SchoolLoginResult> {
+  /** Authenticate this school business only. No Lexue/calendar/community work. */
+  async loginTeachingCenter(username: string, password: string, mode: SchoolLoginMode, baseUrl: string): Promise<CookieDump> {
+    this.assertActive();
+    if (mode === 'webvpn') await this.loginWebvpnPortal(username, password);
+    else {
+      const response = await loginSchoolSsoPassword(this.client, username, password, undefined, this.smsCodeHandler);
+      this.assertActive();
+      assertVerifiedSchoolIdentity(response, this.jar.dump());
+    }
+    this.assertActive();
+    const target = baseUrl + '/jwapp/sys/wdkbby/*default/index.do';
+    if (mode === 'inner') await this.loginInnerTargetWithSession(target, 'jxzxehall');
+    else await this.loginWebvpnTarget(target, 'jxzxehall');
+    this.assertActive();
+    await prepareTeachingCenter(this.client, baseUrl, 'wdkbby', this.assertActive);
+    this.assertActive();
+    return this.jar.dump();
+  }
+
+  async loginInnerTargetWithSession(targetUrl: string, targetName: string): Promise<SchoolLoginResult> {
+    return this.loginInnerTarget(targetUrl, targetName, '', '', true);
+  }
+
+  async loginInnerTarget(targetUrl: string, targetName: string, username: string, password: string,
+    sessionOnly: boolean = false): Promise<SchoolLoginResult> {
+    this.assertActive();
     const targetService = await this.resolveInnerTargetService(targetUrl);
+    this.assertActive();
     let st: string;
     // Reuse the authenticated CAS session first. Requesting a second TGT
     // can return 403 even though the original login is valid.
     const hasSsoCookie = this.jar.dump().some((cookie) =>
-      cookie.domain.indexOf("sso.bit.edu.cn") >= 0 && cookie.value.length > 0,
+      (cookie.domain.replace(/^\./, "") === "sso.bit.edu.cn" || cookie.domain.replace(/^\./, "") === "bit.edu.cn") &&
+        ["TGC", "CASTGC"].includes(cookie.name) && cookie.value.length > 0 && (!cookie.expires || cookie.expires > Date.now()),
     );
     if (hasSsoCookie) {
       try {
         st = await this.getServiceTicketFromSsoSession(targetService);
       } catch (error) {
+        if (sessionOnly) throw error;
+        this.assertActive();
         logger.warn("existing SSO session did not issue target ticket, retrying TGT flow", error);
         const tgtUrl = await this.casClient.getTgt(username, password);
         this.lastTgtUrl = tgtUrl;
         st = await this.casClient.getSt(tgtUrl, targetService);
       }
     } else {
+      if (sessionOnly) throw new SchoolServiceResolutionError('The active SSO session is unavailable');
+      this.assertActive();
       const tgtUrl = await this.casClient.getTgt(username, password);
       this.lastTgtUrl = tgtUrl;
       st = await this.casClient.getSt(tgtUrl, targetService);
@@ -302,10 +397,17 @@ export class SchoolAuthService {
     logger.info('loginInnerTarget targetName =', targetName, 'targetService =', targetService);
 
     const resp = await this.getWithManualRedirects(jumpUrl, 15);
+    this.assertActive();
     const effectiveUrl = String(resp.effectiveUrl ?? '');
     logger.debug('loginInnerTarget effectiveUrl =', effectiveUrl, 'status =', resp.statusCode);
 
-    if (resp.statusCode >= 400) {
+    if (isTeachingCenterCallbackReferer(resp, targetName)) {
+      this.assertActive();
+      // A callback source error is not a successful target session. Verify one
+      // independent entry before allowing callers to retain its cookies.
+      const landing = await this.client.get(targetUrl, { autoRedirect: true });
+      this.assertActive(); validateTeachingCenter(landing);
+    } else if (resp.statusCode >= 400) {
       throw new SchoolWebvpnLandingError(`Inner target landing failed: ${resp.statusCode}`);
     }
     if (looksLikeCasLoginUrl(effectiveUrl)) {
@@ -324,6 +426,7 @@ export class SchoolAuthService {
   private async getWithManualRedirects(initialUrl: string, maxRedirects: number): Promise<RcpResponseData> {
     let currentUrl = initialUrl;
     for (let i = 0; i <= maxRedirects; i++) {
+      this.assertActive();
       const resp = await this.client.get(currentUrl, {
         autoRedirect: false,
         collectTimeInfo: false,

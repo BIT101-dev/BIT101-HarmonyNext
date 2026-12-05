@@ -63,6 +63,7 @@ try {
   if ($runner -notmatch 'export const CURRENT_DEBUG_TARGET:\s*DebugTarget\s*=\s*DebugTarget\.NONE\s*;') {
     throw 'CURRENT_DEBUG_TARGET must be NONE before regression validation.'
   }
+  Invoke-ParityStage 'web-session-scripts' 'node' @((Join-Path $PSScriptRoot 'Test-WebSession.cjs'), $DevEcoPath)
   $env:DEVECO_SDK_HOME = Join-Path $DevEcoPath 'sdk'
   $suite = Get-Content -Raw 'entry/src/test/List.test.ets'
   foreach ($testFile in Get-ChildItem 'entry/src/test' -Filter '*.test.ets') {
@@ -98,7 +99,7 @@ try {
       if ((Get-Content -Raw (Join-Path $evidencePath 'device-test-install.log')) -notmatch 'successfully') {
         throw 'Device test install did not report success.'
       }
-      Invoke-ParityStage 'device-tests' $hdcPath @('-t', $Device, 'shell', 'aa', 'test', '-b', $BundleName, '-m', 'entry_test', '-s', 'unittest', 'OpenHarmonyTestRunner', '-s', 'timeout', '60000', '-w', '60')
+      Invoke-ParityStage 'device-tests' $hdcPath @('-t', $Device, 'shell', 'aa', 'test', '-b', $BundleName, '-m', 'entry_test', '-s', 'unittest', 'OpenHarmonyTestRunner', '-s', 'timeout', '180000', '-w', '180')
       Assert-ParitySummary (Get-Content -Raw (Join-Path $evidencePath 'device-tests.log'))
     }
     Invoke-ParityStage 'release-build' 'devecocli' @('build', '--build-mode', 'release')

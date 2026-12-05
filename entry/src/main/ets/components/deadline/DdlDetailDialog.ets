@@ -148,7 +148,6 @@ export struct DdlDetailDialog {
                 this.onDelete(this.ev.uid);
               }
               this.showDeleteConfirm = false;
-              this.closeAnim();
             })
         }
         .width('100%')

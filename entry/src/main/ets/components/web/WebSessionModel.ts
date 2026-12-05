@@ -1,4 +1,5 @@
 import ohosUrl from '@ohos.url';
+import { authenticationSession } from '../../services/auth/AuthenticationSession';
 import { TokenStore } from '../../services/storage/tokenStore';
 
 export type WebCredentialState = 'unavailable';
@@ -12,7 +13,7 @@ export interface WebSessionState {
 
 export interface WebSessionStore {
   getFakeCookie(): Promise<string | null>;
-  getUsername(): Promise<string | null>;
+  getCommunityUsername(): Promise<string | null>;
 }
 
 interface ParsedWebUrl {
@@ -24,6 +25,10 @@ interface ParsedWebUrl {
 interface WebInjectionPayload {
   theme_mode: WebThemeMode;
   fake_cookie: string;
+  sid: string;
+  origin: string;
+  pageLoaded: boolean;
+  revision: number;
 }
 
 const TRUSTED_HOSTS: string[] = [
@@ -117,40 +122,57 @@ export function shouldInjectBit101Session(value: string): boolean {
     hostMatches(parsed.hostname, 'bit101.cn');
 }
 
+export type WebSessionSyncAction = 'none' | 'refresh' | 'reload';
+
 export function buildWebSessionInjectionScript(
-  state: WebSessionState,
-  themeMode: WebThemeMode,
+  state: WebSessionState, themeMode: WebThemeMode,
+  pageUrl: string = 'https://bit101.cn/', pageLoaded: boolean = true, revision: number = 0,
 ): string {
+  if (!shouldInjectBit101Session(pageUrl)) return '(function () { return "none"; })();';
   const payload: WebInjectionPayload = {
-    theme_mode: themeMode,
-    fake_cookie: state.fakeCookie,
+    theme_mode: themeMode, fake_cookie: state.fakeCookie, sid: state.username,
+    origin: parseWebUrl(pageUrl)!.origin, pageLoaded, revision,
   };
   const payloadJson: string = JSON.stringify(payload)
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-
+    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return '(function () {\n' +
     '  const payload = ' + payloadJson + ';\n' +
-    '  let store = {};\n' +
-    '  const oldStore = window.localStorage.getItem(\"store\");\n' +
-    '  if (oldStore) {\n' +
-    '    try {\n' +
-    '      const parsed = JSON.parse(oldStore);\n' +
-    '      if (parsed && typeof parsed === \"object\" && !Array.isArray(parsed)) {\n' +
-    '        store = parsed;\n' +
-    '      }\n' +
-    '    } catch (error) {}\n' +
-    '  }\n' +
+    '  if (location.origin !== payload.origin) return "none";\n' +
+    '  if ((window.__bit101NativeRevision || 0) > payload.revision) return "none";\n' +
+    '  window.__bit101NativeRevision = payload.revision;\n' +
+    '  const markerKey = "bit101_native_session";\n' +
+    '  let store, previous;\n' +
+    '  try { store = JSON.parse(localStorage.getItem("store")); } catch (_) {}\n' +
+    '  try { previous = JSON.parse(localStorage.getItem(markerKey)); } catch (_) {}\n' +
+    '  if (!store || typeof store !== "object" || Array.isArray(store)) store = {};\n' +
+    '  if (!previous || typeof previous.token !== "string" || typeof previous.sid !== "string") previous = null;\n' +
+    '  previous = window.__bit101NativeSession || previous;\n' +
+    '  if (previous) window.__bit101NativeSession = previous;\n' +
+    '  const changed = !previous || previous.token !== payload.fake_cookie || previous.sid !== payload.sid;\n' +
+    '  const replace = changed && (payload.fake_cookie || (previous && previous.token));\n' +
+    '  const webChanged = !!replace && (store.fake_cookie || "") !== payload.fake_cookie;\n' +
+    '  const accountChanged = !previous || previous.sid !== payload.sid || !payload.fake_cookie;\n' +
+    '  const renewal = changed && previous && !accountChanged;\n' +
     '  store.theme_mode = payload.theme_mode;\n' +
-    '  if (payload.fake_cookie) {\n' +
-    '    store.fake_cookie = payload.fake_cookie;\n' +
-    '  } else {\n' +
-    '    delete store.fake_cookie;\n' +
+    '  if (renewal && !payload.pageLoaded) {\n' +
+    '    localStorage.setItem("store", JSON.stringify(store));\n' +
+    '    return "refresh";\n' +
     '  }\n' +
-    '  const nextStore = JSON.stringify(store);\n' +
-    '  window.localStorage.setItem(\"store\", nextStore);\n' +
-    '  return true;\n' +
+    '  if (replace) {\n' +
+    '    if (payload.fake_cookie) store.fake_cookie = payload.fake_cookie; else delete store.fake_cookie;\n' +
+    '  }\n' +
+    '  localStorage.setItem("store", JSON.stringify(store));\n' +
+    '  window.__bit101NativeSession = { token: payload.fake_cookie, sid: payload.sid };\n' +
+    '  localStorage.setItem(markerKey, JSON.stringify(window.__bit101NativeSession));\n' +
+    '  const invalidate = previous && (previous.sid !== payload.sid || (previous.token && !payload.fake_cookie));\n' +
+    '  return webChanged || invalidate || renewal ? "reload" : "none";\n' +
     '})();';
+}
+
+export function parseWebSessionSyncAction(result: string): WebSessionSyncAction {
+  if (result === '"reload"' || result === 'reload') return 'reload';
+  if (result === '"refresh"' || result === 'refresh') return 'refresh';
+  return 'none';
 }
 
 export class WebSessionModel {
@@ -161,12 +183,10 @@ export class WebSessionModel {
   }
 
   async load(): Promise<WebSessionState> {
-    const fakeCookie: string | null = await this.store.getFakeCookie();
-    const username: string | null = await this.store.getUsername();
-    return {
-      fakeCookie: fakeCookie ?? '',
-      username: username ?? '',
-      credentialState: 'unavailable',
-    };
+    return authenticationSession.serialize(async (): Promise<WebSessionState> => {
+      const fakeCookie = await this.store.getFakeCookie();
+      const username = await this.store.getCommunityUsername();
+      return { fakeCookie: fakeCookie ?? '', username: username ?? '', credentialState: 'unavailable' };
+    });
   }
 }

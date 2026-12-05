@@ -3,6 +3,7 @@ import type { CookieDump } from '../main/ets/core/network/cookieJar';
 import {
   LoginCoordinator,
   LoginCoordinatorDeps,
+  LoginCoordinatorParams,
   LoginCoordinatorSso,
   LoginCoordinatorSsoCreateResult,
   LoginCoordinatorStage,
@@ -15,12 +16,20 @@ import { AuthFlowError, AuthFailureKind } from '../main/ets/services/auth/AuthFa
 import { VerifyResult } from '../main/ets/services/auth/authRepository';
 import { BitSsoLoginMode } from '../main/ets/services/lexue/BitSsoAuto';
 import { SmsChallengeCoordinator, SmsCodeHandler } from '../main/ets/services/auth/SmsChallengeCoordinator';
+import { AuthenticationSession, authenticationSession } from '../main/ets/services/auth/AuthenticationSession';
 
 class FakeSso implements LoginCoordinatorSso {
   readonly calls: string[];
   ready: boolean = true;
   loginError: AuthFlowError | null = null;
   smsHandler: SmsCodeHandler | null = null;
+  lexueError: Error | null = null;
+
+  async loginSchoolIdentity(username: string, password: string): Promise<void> {
+    await this.loginToLexue(username, password);
+  }
+  isIdentityVerified(): boolean { return this.ready; }
+  async connectLexue(): Promise<void> { if (this.lexueError) throw this.lexueError; }
 
   constructor(calls: string[]) {
     this.calls = calls;
@@ -59,6 +68,7 @@ class FakeDeps implements LoginCoordinatorDeps {
   bit101Error: AuthFlowError | null = null;
   freeClassroomError: Error | null = null;
   calendarError: Error | null = null;
+  calendarCommit: (() => Promise<number>) | null = null;
   loginDelayMs: number = 0;
   commitCount: number = 0;
 
@@ -91,12 +101,19 @@ class FakeDeps implements LoginCoordinatorDeps {
     };
   }
 
-  async commitCoreSession(stage: LoginCoordinatorStage): Promise<void> {
+  async assertAccount(username: string): Promise<void> {}
+  async saveLexueSession(mode: BitSsoLoginMode, dump: CookieDump): Promise<void> {}
+  async getCommunitySession(username: string): Promise<Bit101LoginFlowResult | null> { return null; }
+  async loginCommunityPassword(params: Bit101LoginFlowParams): Promise<Bit101LoginFlowResult> {
+    this.calls.push('password');
+    return { ok: true, fakeCookie: 'password-cookie', webvpn: { ok: true, status: 200, body: '' } };
+  }
+  async commitSchoolSession(stage: LoginCoordinatorStage): Promise<void> {
     this.commitCount += 1;
-    this.calls.push(
-      'commit:' + stage.username + ':' + stage.mode + ':' +
-        stage.fakeCookie + ':' + stage.webvpnCookie,
-    );
+    this.calls.push('schoolCommit');
+  }
+  async commitCommunitySession(username: string, result: Bit101LoginFlowResult): Promise<void> {
+    this.calls.push('communityCommit');
   }
 
   async prepareFreeClassroomSession(
@@ -119,6 +136,7 @@ class FakeDeps implements LoginCoordinatorDeps {
     if (this.calendarError) {
       throw this.calendarError;
     }
+    if (this.calendarCommit) return this.calendarCommit();
     return 3;
   }
 }
@@ -136,6 +154,80 @@ async function captureFailureKind(action: () => Promise<void>): Promise<AuthFail
 
 export default function loginCoordinatorTest() {
   describe('LoginCoordinator', () => {
+    it('saves verified community credentials after password commit but never after identity login', 0, async () => {
+      const deps = new FakeDeps();
+      let callbacks = 0;
+      const verified = async (): Promise<void> => {
+        expect(deps.calls.includes('communityCommit')).assertTrue(); callbacks++;
+      };
+      await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture',
+        path: 'community_password', onCommunityReady: verified });
+      expect(callbacks).assertEqual(1);
+      await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture',
+        path: 'community_identity', onCommunityReady: verified });
+      expect(callbacks).assertEqual(1);
+    });
+    it('inactive foreground recovery never contacts authentication or commits credentials', 0, async () => {
+      const deps = new FakeDeps(); let callbacks = 0;
+      const kind = await captureFailureKind(async () => {
+        await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture',
+          path: 'community_password', isActive: () => false, onCommunityReady: async () => { callbacks++; } });
+      });
+      expect(kind).assertEqual('interaction_cancelled');
+      expect(deps.calls.length).assertEqual(0);
+      expect(callbacks).assertEqual(0);
+    });
+    it('retains a verified identity when Lexue and teaching center are unavailable', 0, async () => {
+      const deps = new FakeDeps();
+      deps.sso.lexueError = new Error('Lexue offline');
+      deps.freeClassroomError = new Error('access denied');
+      const result = await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture' });
+      expect(result.schoolOk).assertTrue();
+      expect(result.lexueOk).assertFalse();
+      expect(result.teachingCenterOk).assertFalse();
+      expect(result.warnings?.length).assertEqual(2);
+      expect(result.syncedCalendarCount).assertEqual(0);
+      expect(deps.commitCount).assertEqual(1);
+      expect(deps.calls.some(call => call.startsWith('syncCalendar:'))).assertFalse();
+    });
+    it('never commits a response without verified school identity', 0, async () => {
+      const deps = new FakeDeps();
+      deps.sso.ready = false;
+      const kind = await captureFailureKind(async () => {
+        await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture' });
+      });
+      expect(kind).assertEqual('server_transient');
+      expect(deps.commitCount).assertEqual(0);
+      expect(deps.calls.includes('communityCommit')).assertFalse();
+    });
+    it('logout invalidation rejects a delayed authentication result', 0, async () => {
+      const deps = new FakeDeps();
+      deps.loginDelayMs = 20;
+      const pending = new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture', path: 'community_identity' });
+      await new Promise<void>(resolve => setTimeout(resolve, 5));
+      authenticationSession.invalidate();
+      const kind = await captureFailureKind(async () => { await pending; });
+      expect(kind).assertEqual('interaction_cancelled');
+      expect(deps.calls.includes('communityCommit')).assertFalse();
+    });
+    it('serializes cleanup after an active commit and rejects stale queued commits', 0, async () => {
+      const session = new AuthenticationSession();
+      const revision = session.current();
+      const calls: string[] = [];
+      let release: () => void = () => {};
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      const first = session.commit(revision, async () => { calls.push('commit'); await hold; });
+      const stale = session.commit(revision, async () => { calls.push('stale'); });
+      session.invalidate();
+      const cleanup = session.serialize(async () => { calls.push('cleanup'); });
+      release();
+      // Invalidation may precede the first queued commit; neither may write.
+      await captureFailureKind(async () => { await first; });
+      expect(await captureFailureKind(async () => { await stale; })).assertEqual('interaction_cancelled');
+      await cleanup;
+      expect(calls.includes('stale')).assertFalse();
+      expect(calls[calls.length - 1]).assertEqual('cleanup');
+    });
     it('cancels an SMS login without committing any domain or starting optional work', 0, async () => {
       const deps = new FakeDeps();
       const sms = new SmsChallengeCoordinator();
@@ -171,60 +263,60 @@ export default function loginCoordinatorTest() {
         expect(sms.getPending()).assertNull();
       } finally { stop(); }
     });
-    it('commits staged BIT101 and school state once before optional post-login work', 0, async () => {
+    it('commits school before connecting community', 0, async () => {
       const deps = new FakeDeps();
-      const coordinator = new LoginCoordinator(deps);
-
-      const result = await coordinator.login({
-        sid: ' 1120230036 ',
-        password: 'pw',
-        captcha: 'captcha-code',
-      });
-
+      const result = await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture' });
       expect(result.ok).assertTrue();
       expect(result.syncedCalendarCount).assertEqual(3);
-      expect(deps.commitCount).assertEqual(1);
-      expect(deps.calls.join('|')).assertEqual(
-        'bit101:1120230036:pw:captcha-code|' +
-          'createSso|' +
-          'sso.loginToLexue:1120230036:pw|' +
-          'sso.isFullyLoggedIn|' +
-          'sso.getCookieHeaderFor:https://webvpn.bit.edu.cn/|' +
-          'sso.getCookieDump|' +
-          'commit:1120230036:webvpn:fake-cookie:webvpn-cookie=ok|' +
-          'freeClassroom:1120230036:pw:webvpn|' +
-          'syncCalendar:1120230036:webvpn:true',
-      );
+      expect(deps.calls.indexOf('schoolCommit') < deps.calls.findIndex(call => call.startsWith('bit101:'))).assertTrue();
     });
-
-    it('does not create or commit school state when BIT101 login fails', 0, async () => {
+    it('retains school login when community fails', 0, async () => {
       const deps = new FakeDeps();
-      deps.bit101Error = new AuthFlowError('invalid_credentials', '账号或密码错误');
-      const coordinator = new LoginCoordinator(deps);
-
-      const kind: AuthFailureKind | null = await captureFailureKind(async (): Promise<void> => {
-        await coordinator.login({ sid: '1120230036', password: 'bad' });
-      });
-
-      expect(kind).assertEqual('invalid_credentials');
-      expect(deps.commitCount).assertEqual(0);
-      expect(deps.calls.join('|')).assertEqual('bit101:1120230036:bad:');
+      deps.bit101Error = new AuthFlowError('invalid_credentials', 'community rejected');
+      const result = await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture' });
+      expect(result.schoolOk).assertTrue();
+      expect(result.bit101Ok).assertFalse();
+      expect(deps.commitCount).assertEqual(1);
     });
-
-    it('does not commit BIT101 staging when school login fails', 0, async () => {
+    it('school failure never starts community authentication', 0, async () => {
       const deps = new FakeDeps();
       deps.sso.loginError = new AuthFlowError('network_transient', 'network unavailable');
-      const coordinator = new LoginCoordinator(deps);
-
-      const kind: AuthFailureKind | null = await captureFailureKind(async (): Promise<void> => {
-        await coordinator.login({ sid: '1120230036', password: 'pw' });
+      const kind = await captureFailureKind(async () => {
+        await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture' });
       });
-
       expect(kind).assertEqual('network_transient');
       expect(deps.commitCount).assertEqual(0);
-      expect(deps.calls.join('|')).assertEqual(
-        'bit101:1120230036:pw:|createSso|sso.loginToLexue:1120230036:pw',
-      );
+      expect(deps.calls.some(call => call.startsWith('bit101:'))).assertFalse();
+    });
+    it('community password login never starts school work', 0, async () => {
+      const deps = new FakeDeps();
+      const result = await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture', path: 'community_password' });
+      expect(result.schoolOk).assertFalse();
+      expect(deps.commitCount).assertEqual(0);
+      expect(deps.calls.join('|')).assertEqual('password|communityCommit');
+    });
+    it('community identity login never starts school work', 0, async () => {
+      const deps = new FakeDeps();
+      const result = await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture', path: 'community_identity' });
+      expect(result.schoolOk).assertFalse();
+      expect(deps.calls.includes('createSso')).assertFalse();
+      expect(deps.calls.includes('communityCommit')).assertTrue();
+    });
+    it('school-only recovery never contacts community', 0, async () => {
+      const deps = new FakeDeps();
+      await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture', connectCommunity: false });
+      expect(deps.calls.some(call => call.startsWith('bit101:'))).assertFalse();
+    });
+    it('cancelling after school success prevents community commit', 0, async () => {
+      const deps = new FakeDeps();
+      const coordinator = new LoginCoordinator(deps);
+      const kind = await captureFailureKind(async () => {
+        await coordinator.login({ sid: 'fixture', password: 'fixture',
+          onSchoolReady: async () => { coordinator.cancel(); } });
+      });
+      expect(kind).assertEqual('interaction_cancelled');
+      expect(deps.commitCount).assertEqual(1);
+      expect(deps.calls.includes('communityCommit')).assertFalse();
     });
 
     it('keeps core login committed when JXZX warmup fails', 0, async () => {
@@ -249,6 +341,28 @@ export default function loginCoordinatorTest() {
       expect(result.ok).assertTrue();
       expect(deps.commitCount).assertEqual(1);
       expect(result.syncedCalendarCount).assertEqual(0);
+    });
+    it('releases the authentication lock before the calendar service commits its own snapshot', 0, async () => {
+      const deps = new FakeDeps();
+      deps.calendarCommit = async () => authenticationSession.serialize(async () => 7);
+      const result = await new LoginCoordinator(deps).login({ sid: 'fixture', password: 'fixture', connectCommunity: false });
+      expect(result.syncedCalendarCount).assertEqual(7);
+    });
+
+    it('does not merge different accounts paths or credential choices into an active login', 0, async () => {
+      const deps = new FakeDeps(); deps.loginDelayMs = 10;
+      const coordinator = new LoginCoordinator(deps);
+      const first = coordinator.login({ sid: 'fixture-a', password: 'pw', path: 'community_identity' });
+      const alternatives: LoginCoordinatorParams[] = [
+        { sid: 'fixture-b', password: 'pw', path: 'community_identity' },
+        { sid: 'fixture-a', password: 'different', path: 'community_identity' },
+        { sid: 'fixture-a', password: 'pw', path: 'community_password' },
+      ];
+      for (const params of alternatives) {
+        expect(await captureFailureKind(async () => { await coordinator.login(params); })).assertEqual('interaction_required');
+      }
+      expect((await first).ok).assertTrue();
+      expect(deps.calls.filter(call => call === 'communityCommit').length).assertEqual(1);
     });
 
     it('shares one in-flight login across concurrent callers', 0, async () => {

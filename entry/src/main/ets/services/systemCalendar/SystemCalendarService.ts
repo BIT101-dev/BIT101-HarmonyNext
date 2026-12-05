@@ -5,6 +5,7 @@ import type {
   SystemCalendarSyncResult,
 } from './SystemCalendarModels';
 import { Logger } from '../../utils/Logger';
+import { AuthFlowError } from '../auth/AuthFailure';
 
 export interface SystemCalendarEventWriter {
   hasEvent(identifier: string, startTime: number, endTime: number): Promise<boolean>;
@@ -35,6 +36,7 @@ export function initSystemCalendarService(ctx: common.UIAbilityContext): void {
 export async function syncSystemCalendarEventDrafts(
   writer: SystemCalendarEventWriter,
   drafts: SystemCalendarEventDraft[],
+  assertActive: () => Promise<void> = async () => {},
 ): Promise<SystemCalendarSyncResult> {
   const result: SystemCalendarSyncResult = {
     total: drafts.length,
@@ -44,15 +46,18 @@ export async function syncSystemCalendarEventDrafts(
   };
 
   for (const draft of drafts) {
+    await assertActive();
     try {
       const exists = await writer.hasEvent(draft.identifier, draft.startTime, draft.endTime);
+      await assertActive();
       if (exists) {
         result.skipped += 1;
         continue;
       }
       await writer.addEvent(draft);
       result.created += 1;
-    } catch (_) {
+    } catch (error) {
+      if (error instanceof AuthFlowError) throw error;
       result.failed += 1;
     }
   }
@@ -78,6 +83,8 @@ function draftToCalendarEvent(draft: SystemCalendarEventDraft): calendarManager.
 export class SystemCalendarService implements SystemCalendarEventWriter {
   private logger: Logger = new Logger('SystemCalendarService');
   private calendar: calendarManager.Calendar | null = null;
+
+  constructor(private assertActive: () => Promise<void> = async () => {}) {}
 
   private getContext(): common.UIAbilityContext {
     if (!abilityContext) {
@@ -153,6 +160,7 @@ export class SystemCalendarService implements SystemCalendarEventWriter {
 
   async addEvent(draft: SystemCalendarEventDraft): Promise<number> {
     const calendar = await this.getBit101Calendar();
+    await this.assertActive();
     try {
       return await calendar.addEvent(draftToCalendarEvent(draft));
     } catch (error) {

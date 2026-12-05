@@ -18,11 +18,14 @@ export type AuthFailureKind =
 
 export class AuthFlowError extends Error {
   readonly kind: AuthFailureKind;
+  readonly status?: number;
+  readonly retryAfter?: string;
 
   constructor(kind: AuthFailureKind, message: string, cause?: Error) {
     super(message);
     this.name = 'AuthFlowError';
     this.kind = kind;
+    if (cause instanceof ApiError) { this.status = cause.status; this.retryAfter = cause.retryAfter; }
     if (cause && cause.stack) {
       this.stack = cause.stack;
     }

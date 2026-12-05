@@ -1,7 +1,8 @@
+import { authenticationSession } from '../services/auth/AuthenticationSession';
 import { initializeGallerySettings } from '../services/storage/GallerySettingsStore';
 import { publishScheduleWidgets } from '../services/schoolSchedule/ScheduleWidgetPublisher';
 import { initializeCredentialStore } from '../services/storage/CredentialStorePlatform';
-import { initializeAutomaticLogin } from '../services/auth/AutomaticLogin';
+import { initializeAutomaticLogin, setAutomaticLoginForeground } from '../services/auth/AutomaticLogin';
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Logger } from '../utils/Logger';
@@ -104,11 +105,13 @@ export default class EntryAbility extends UIAbility {
   }
 
   private bootstrapCourseScheduleSettings(): void {
+    const revision = authenticationSession.current();
     applyCourseScheduleSettingsToAppStorage(DEFAULT_SCHEDULE_DISPLAY_SETTINGS);
 
     const store = new CourseScheduleSettingsStore();
     store.load()
       .then((settings) => {
+        if (revision !== authenticationSession.current()) return;
         applyCourseScheduleSettingsToAppStorage(settings);
       })
       .catch((error: Error) => {
@@ -117,6 +120,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    setAutomaticLoginForeground(false);
     this.logger.info('Ability onDestroy');
   }
 
@@ -186,11 +190,13 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    setAutomaticLoginForeground(true);
     this.logger.info('Ability onForeground');
     publishScheduleWidgets(this.context.filesDir);
   }
 
   onBackground(): void {
+    setAutomaticLoginForeground(false);
     this.logger.info('Ability onBackground');
   }
 }

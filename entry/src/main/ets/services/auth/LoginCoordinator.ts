@@ -8,6 +8,8 @@ import {
   loginBit101AndVerifyWebvpn,
 } from './bit101LoginFlow';
 import { AuthFlowError, classifyAuthFailure, toAuthFlowError } from './AuthFailure';
+import { authenticationSession } from './AuthenticationSession';
+import { communityTokenExpiry, emptyCommunityRetryState } from './CommunitySessionPolicy';
 import {
   BitSsoLoginMode,
   createBitSsoSessionAuto,
@@ -29,6 +31,9 @@ export const LOGIN_WEBVPN_PORTAL_URL = 'https://webvpn.bit.edu.cn/';
 export const LOGIN_INNER_LEXUE_BASE = 'https://lexue.bit.edu.cn';
 
 export interface LoginCoordinatorSso {
+  loginSchoolIdentity(username: string, password: string): Promise<void>;
+  isIdentityVerified(): boolean;
+  connectLexue(): Promise<void>;
   loginToLexue(username: string, password: string): Promise<void>;
   isFullyLoggedIn(): boolean;
   getCookieHeaderFor(url: string): string | undefined;
@@ -38,16 +43,19 @@ export interface LoginCoordinatorSso {
 export interface LoginCoordinatorStage {
   username: string;
   mode: BitSsoLoginMode;
-  fakeCookie: string;
   webvpnCookie: string;
   lexueCookieDump: CookieDump;
-  bit101: Bit101LoginFlowResult;
 }
 
 export interface LoginCoordinatorDeps {
   loginBit101AndVerifyWebvpn(params: Bit101LoginFlowParams): Promise<Bit101LoginFlowResult>;
   createBitSsoSessionAuto(): Promise<LoginCoordinatorSsoCreateResult>;
-  commitCoreSession(stage: LoginCoordinatorStage): Promise<void>;
+  assertAccount(username: string): Promise<void>;
+  commitSchoolSession(stage: LoginCoordinatorStage): Promise<void>;
+  saveLexueSession(mode: BitSsoLoginMode, dump: CookieDump): Promise<void>;
+  commitCommunitySession(username: string, result: Bit101LoginFlowResult, identity?: boolean): Promise<void>;
+  loginCommunityPassword(params: Bit101LoginFlowParams): Promise<Bit101LoginFlowResult>;
+  getCommunitySession(username: string): Promise<Bit101LoginFlowResult | null>;
   prepareFreeClassroomSession(
     username: string,
     password: string,
@@ -57,6 +65,7 @@ export interface LoginCoordinatorDeps {
     username: string,
     mode: BitSsoLoginMode,
     sso: LoginCoordinatorSso,
+    isActive?: () => boolean,
   ): Promise<number>;
 }
 
@@ -65,10 +74,18 @@ export interface LoginCoordinatorSsoCreateResult {
   sso: LoginCoordinatorSso;
 }
 
+export type LoginPath = 'school' | 'community_identity' | 'community_password';
+
 export interface LoginCoordinatorParams {
   sid: string;
   password: string;
   captcha?: string;
+  path?: LoginPath;
+  connectCommunity?: boolean;
+  onSchoolReady?: () => Promise<void>;
+  onCommunityReady?: () => Promise<void>;
+  passwordIsDigest?: boolean;
+  isActive?: () => boolean;
 }
 
 export interface LoginCoordinatorResult {
@@ -76,9 +93,12 @@ export interface LoginCoordinatorResult {
   bit101Ok: boolean;
   schoolOk: boolean;
   mode: BitSsoLoginMode;
-  sso: LoginCoordinatorSso;
-  bit101: Bit101LoginFlowResult;
+  sso: LoginCoordinatorSso | null;
+  bit101: Bit101LoginFlowResult | null;
   syncedCalendarCount: number;
+  lexueOk?: boolean;
+  teachingCenterOk?: boolean;
+  warnings?: string[];
 }
 
 function asError(error: Object): Error {
@@ -126,32 +146,76 @@ class DefaultLoginCoordinatorDeps implements LoginCoordinatorDeps {
     });
   }
 
-  async commitCoreSession(stage: LoginCoordinatorStage): Promise<void> {
+  async assertAccount(username: string): Promise<void> {
+    const school = await this.tokenStore.getUsername();
+    const community = await this.tokenStore.getCommunityUsername();
+    if ((school && school !== username) || (community && community !== username)) {
+      throw new AuthFlowError('interaction_cancelled', '请先退出当前账号，再切换学号');
+    }
+  }
+
+  async getCommunitySession(username: string): Promise<Bit101LoginFlowResult | null> {
+    if (await this.tokenStore.getCommunityUsername() !== username) return null;
+    const cookie = await this.tokenStore.getFakeCookie();
+    if (!cookie) return null;
+    const expiresAt = communityTokenExpiry(cookie);
+    if (expiresAt !== null && expiresAt <= Date.now() + 60000) return null;
+    return { ok: true, fakeCookie: cookie, webvpn: { ok: true, status: 200, body: '' } };
+  }
+
+  async loginCommunityPassword(params: Bit101LoginFlowParams): Promise<Bit101LoginFlowResult> {
+    const cookie = params.passwordIsDigest
+      ? await this.auth.loginBit101DigestStaged(params.sid, params.password)
+      : await this.auth.loginBit101Staged(params);
+    return { ok: true, fakeCookie: cookie, webvpn: { ok: true, status: 200, body: '' } };
+  }
+
+  async commitCommunitySession(username: string, result: Bit101LoginFlowResult, identity: boolean = true): Promise<void> {
+    await this.assertAccount(username);
+    const oldUsername = await this.tokenStore.getCommunityUsername();
+    const oldCookie = await this.tokenStore.getFakeCookie();
+    const oldToken = await this.tokenStore.getToken();
+    const oldUser = await this.tokenStore.getUserInfo<Object>();
+    const oldRetry = await this.tokenStore.getCommunityRetryState(username);
+    try {
+      await this.tokenStore.replaceCommunitySession(username, result.fakeCookie, null, null);
+      const retry = emptyCommunityRetryState();
+      retry.identityRetryAt = identity ? Date.now() + 86400000 : oldRetry.identityRetryAt;
+      await this.tokenStore.saveCommunityRetryState(username, retry);
+    } catch (error) {
+      await this.tokenStore.replaceCommunitySession(oldUsername, oldCookie, oldToken, oldUser);
+      await this.tokenStore.saveCommunityRetryState(username, oldRetry);
+      throw error;
+    }
+  }
+
+  async commitSchoolSession(stage: LoginCoordinatorStage): Promise<void> {
+    await this.assertAccount(stage.username);
     const previousTokens: LoginSessionState = await this.tokenStore.getLoginSessionState();
+    const previousMode = await this.tokenStore.getSchoolLoginMode();
+    const previousIdentity = await this.tokenStore.isSchoolIdentityVerified();
     const lexueStore = new LexueCookieStore(stage.mode);
     const schoolStore = new SchoolCookieStore(stage.mode);
-    const previousLexue: CookieDump | null = await lexueStore.loadCookieDump();
-    const previousSchool: CookieDump | null = await schoolStore.loadCookieDump();
-    const nextTokens: LoginSessionState = this.buildTokenState(stage);
-
+    const previousLexue = await lexueStore.loadCookieDump();
+    const previousSchool = await schoolStore.loadCookieDump();
     try {
       await lexueStore.replaceCookieDump(stage.lexueCookieDump);
-      // Keep the same authenticated dump available to teaching-center,
-      // classroom and exam repositories. They intentionally do not depend
-      // on the Lexue store name even though the SSO session is shared.
       await schoolStore.replaceCookieDump(stage.lexueCookieDump);
-      await this.tokenStore.replaceLoginSession(nextTokens);
-      await this.tokenStore.saveSchoolLoginMode(stage.mode);
+      await this.tokenStore.replaceSchoolSession(stage.username, stage.webvpnCookie, stage.mode);
     } catch (error) {
       try {
         await lexueStore.replaceCookieDump(previousLexue);
         await schoolStore.replaceCookieDump(previousSchool);
-        await this.tokenStore.replaceLoginSession(previousTokens);
+        await this.tokenStore.replaceSchoolSession(previousTokens.username, previousTokens.webvpnCookie, previousMode, previousIdentity);
       } catch (rollbackError) {
-        this.logger.error('Core login rollback failed', rollbackError);
+        this.logger.error('School login rollback failed', rollbackError);
       }
       throw error;
     }
+  }
+
+  async saveLexueSession(mode: BitSsoLoginMode, dump: CookieDump): Promise<void> {
+    await new LexueCookieStore(mode).replaceCookieDump(dump);
   }
 
   async prepareFreeClassroomSession(
@@ -166,47 +230,27 @@ class DefaultLoginCoordinatorDeps implements LoginCoordinatorDeps {
     username: string,
     mode: BitSsoLoginMode,
     sso: LoginCoordinatorSso,
+    isActive?: () => boolean,
   ): Promise<number> {
     const baseUrl = mode === 'inner' ? LOGIN_INNER_LEXUE_BASE : LOGIN_WEBVPN_LEXUE_BASE;
     return await syncUserCalendar({
       sso: sso as BitSsoSession,
       username,
       webvpnLexueBase: baseUrl,
+      isActive,
     });
   }
 
-  private buildTokenState(stage: LoginCoordinatorStage): LoginSessionState {
-    const verifyBody = stage.bit101.webvpn.body;
-    let accessToken: string | null = null;
-    let userInfo: Object | null = null;
-
-    if (typeof verifyBody === 'object' && verifyBody !== null) {
-      const body = verifyBody as Record<string, Object>;
-      const nested = body['data'] as Record<string, Object> | undefined;
-      const tokenValue: Object | undefined = body['token'] ?? nested?.['token'];
-      const userValue: Object | undefined = body['user'] ?? nested?.['user'];
-      if (tokenValue !== undefined && tokenValue !== null) {
-        accessToken = String(tokenValue);
-      }
-      if (userValue !== undefined && userValue !== null && typeof userValue === 'object') {
-        userInfo = userValue;
-      }
-    }
-
-    return {
-      accessToken,
-      userInfo,
-      username: stage.username,
-      fakeCookie: stage.fakeCookie,
-      webvpnCookie: stage.webvpnCookie.length > 0 ? stage.webvpnCookie : null,
-    };
-  }
 }
 
 export class LoginCoordinator {
   private readonly deps: LoginCoordinatorDeps;
   private readonly logger: Logger = new Logger('LoginCoordinator');
   private inFlight: Promise<LoginCoordinatorResult> | null = null;
+  private activeParams: LoginCoordinatorParams | null = null;
+  private attempt: number = 0;
+
+  cancel(): void { this.attempt += 1; }
 
   constructor(deps?: LoginCoordinatorDeps, allowInteractive: boolean = true) {
     this.deps = deps ?? new DefaultLoginCoordinatorDeps(
@@ -222,8 +266,17 @@ export class LoginCoordinator {
 
   async login(params: LoginCoordinatorParams): Promise<LoginCoordinatorResult> {
     if (this.inFlight !== null) {
+      const active = this.activeParams;
+      if (!active || active.sid.trim() !== params.sid.trim() || active.password !== params.password ||
+        (active.path ?? 'school') !== (params.path ?? 'school') || active.captcha !== params.captcha ||
+        active.passwordIsDigest !== params.passwordIsDigest || active.connectCommunity !== params.connectCommunity ||
+        active.onSchoolReady !== params.onSchoolReady || active.onCommunityReady !== params.onCommunityReady ||
+        active.isActive !== params.isActive) {
+        throw new AuthFlowError('interaction_required', '另一个登录请求正在进行，请稍后重试');
+      }
       return await this.inFlight;
     }
+    this.activeParams = params;
     const operation: Promise<LoginCoordinatorResult> = this.performLogin(params);
     this.inFlight = operation;
     try {
@@ -231,79 +284,133 @@ export class LoginCoordinator {
     } finally {
       if (this.inFlight === operation) {
         this.inFlight = null;
+        this.activeParams = null;
       }
     }
   }
 
   private async performLogin(params: LoginCoordinatorParams): Promise<LoginCoordinatorResult> {
-    const username: string = params.sid.trim();
-    if (username.length === 0 || params.password.length === 0) {
+    const username = params.sid.trim();
+    if (!username || !params.password) {
       throw new AuthFlowError('invalid_credentials', '请输入学号和密码');
     }
-    const normalized: Bit101LoginFlowParams = {
-      sid: username,
-      password: params.password,
-      captcha: params.captcha,
+    const revision = authenticationSession.current();
+    const attempt = ++this.attempt;
+    const assertActive = (): void => {
+      authenticationSession.assertCurrent(revision);
+      if (params.isActive && !params.isActive()) throw new AuthFlowError('interaction_cancelled', '已停止自动登录');
+      if (attempt !== this.attempt) throw new AuthFlowError('interaction_cancelled', '已取消登录');
     };
+    const normalized: Bit101LoginFlowParams = { sid: username, password: params.password,
+      captcha: params.captcha, passwordIsDigest: params.passwordIsDigest,
+      isActive: () => { assertActive(); return true; } };
+    const path = params.path ?? 'school';
+    if (params.passwordIsDigest && path !== 'community_password') {
+      throw new AuthFlowError('interaction_required', '此登录方式需要原始密码');
+    }
+    await this.deps.assertAccount(username);
+    assertActive();
 
-    let bit101: Bit101LoginFlowResult;
+    if (path !== 'school') {
+      try {
+        const bit101 = path === 'community_password'
+          ? await this.deps.loginCommunityPassword(normalized)
+          : await this.deps.loginBit101AndVerifyWebvpn(normalized);
+        assertActive();
+        if (!bit101.ok || !bit101.fakeCookie) throw verificationFailure(bit101.webvpn);
+        await authenticationSession.commit(revision, async () => {
+          assertActive();
+          await this.deps.commitCommunitySession(username, bit101, path === 'community_identity');
+          if (path === 'community_password' && params.onCommunityReady) await params.onCommunityReady();
+        });
+        return { ok: true, bit101Ok: true, schoolOk: false, mode: 'inner', sso: null, bit101, syncedCalendarCount: 0 };
+      } catch (error) { throw toAuthFlowError(asError(error as Object)); }
+    }
+
     let created: LoginCoordinatorSsoCreateResult;
     try {
-      bit101 = await this.deps.loginBit101AndVerifyWebvpn(normalized);
-      if (!bit101.ok || bit101.fakeCookie.length === 0) {
-        throw verificationFailure(bit101.webvpn);
-      }
-
       created = await this.deps.createBitSsoSessionAuto();
-      await created.sso.loginToLexue(username, params.password);
-      if (!created.sso.isFullyLoggedIn()) {
-        throw new AuthFlowError('invalid_credentials', '学校登录未建立可用会话');
+      assertActive();
+      await created.sso.loginSchoolIdentity(username, params.password);
+      assertActive();
+      if (!created.sso.isIdentityVerified()) {
+        throw new AuthFlowError('server_transient', '学校身份暂时无法确认');
       }
-
-      let webvpnCookie: string = bit101.webvpn.sessionCookie ?? '';
-      if (created.mode === 'webvpn') {
-        webvpnCookie = created.sso.getCookieHeaderFor(LOGIN_WEBVPN_PORTAL_URL) ?? '';
-        if (webvpnCookie.length === 0) {
-          throw new AuthFlowError('server_transient', 'WebVPN 登录成功但未返回会话 Cookie');
-        }
-      }
-
+      const webvpnCookie = created.mode === 'webvpn'
+        ? created.sso.getCookieHeaderFor(LOGIN_WEBVPN_PORTAL_URL) ?? '' : '';
       const stage: LoginCoordinatorStage = {
-        username,
-        mode: created.mode,
-        fakeCookie: bit101.fakeCookie,
-        webvpnCookie,
+        username, mode: created.mode, webvpnCookie,
         lexueCookieDump: created.sso.getCookieDump(),
-        bit101,
       };
-      await this.deps.commitCoreSession(stage);
-    } catch (error) {
-      throw toAuthFlowError(asError(error as Object));
-    }
+      await authenticationSession.commit(revision, async () => {
+        assertActive();
+        await this.deps.commitSchoolSession(stage);
+      });
+    } catch (error) { throw toAuthFlowError(asError(error as Object)); }
 
+    // Persist the explicit school credential choice before optional community work.
+    if (params.onSchoolReady) {
+      await authenticationSession.commit(revision, async () => {
+        assertActive();
+        const onSchoolReady = params.onSchoolReady;
+        if (onSchoolReady) await onSchoolReady();
+      });
+    }
+    let bit101: Bit101LoginFlowResult | null = null;
+    if (params.connectCommunity !== false) {
+      try {
+        assertActive();
+        bit101 = await this.deps.getCommunitySession(username);
+        const reused = bit101 !== null;
+        if (!bit101) bit101 = await this.deps.loginBit101AndVerifyWebvpn(normalized);
+        assertActive();
+        if (!bit101.ok || !bit101.fakeCookie) throw verificationFailure(bit101.webvpn);
+        const connected = bit101;
+        if (!reused) await authenticationSession.commit(revision, async () => {
+          assertActive();
+          await this.deps.commitCommunitySession(username, connected);
+        });
+      } catch (error) {
+        bit101 = null;
+        this.logger.warn('School login retained; community connection failed, kind=', classifyAuthFailure(asError(error as Object)));
+      }
+    }
+    let syncedCalendarCount = 0;
+    let teachingCenterOk = false;
+    let lexueOk = false;
+    const warnings: string[] = [];
+    // Optional business work is skipped when the user has already entered campus.
+    assertActive();
     try {
-      await this.deps.prepareFreeClassroomSession(username, params.password, created.mode);
-      this.logger.info('JXZX session prepared, mode=', created.mode);
+      await authenticationSession.commit(revision, async () => {
+        assertActive();
+        await this.deps.prepareFreeClassroomSession(username, params.password, created.mode);
+      });
+      teachingCenterOk = true;
     } catch (error) {
-      this.logger.warn('JXZX warmup failed without blocking core login', error);
+      warnings.push('校园身份已验证，教务暂不可用，可稍后重试');
+      this.logger.warn('JXZX warmup failed without blocking school login');
     }
-
-    let syncedCalendarCount: number = 0;
+    assertActive();
     try {
-      syncedCalendarCount = await this.deps.syncUserCalendar(username, created.mode, created.sso);
-      this.logger.info('Calendar sync completed, count=', syncedCalendarCount);
+      await created.sso.connectLexue();
+      assertActive();
+      await authenticationSession.commit(revision, async () => {
+        assertActive();
+        // Persist the upgraded Lexue session without replacing teaching-center cookies.
+        await this.deps.saveLexueSession(created.mode, created.sso.getCookieDump());
+        lexueOk = true;
+      });
+      assertActive();
+      syncedCalendarCount = await this.deps.syncUserCalendar(username, created.mode, created.sso, () => {
+        try { assertActive(); return true; } catch (_) { return false; }
+      });
     } catch (error) {
-      this.logger.warn('Calendar sync failed without blocking core login', error);
+      warnings.push(lexueOk ? '乐学已连接，日历同步失败，可稍后重试' : '校园身份已验证，乐学暂不可用，可稍后重试');
+      this.logger.warn('Calendar sync failed without blocking school login');
     }
-
-    return {
-      ok: true,
-      bit101Ok: true,
-      schoolOk: true,
-      mode: created.mode,
-      sso: created.sso,
-      bit101,
-      syncedCalendarCount,
-    };
+    assertActive();
+    return { ok: true, bit101Ok: bit101 !== null, schoolOk: true, mode: created.mode,
+      sso: created.sso, bit101, syncedCalendarCount, lexueOk, teachingCenterOk, warnings };
   }
 }

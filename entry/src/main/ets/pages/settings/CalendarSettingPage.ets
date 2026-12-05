@@ -1,3 +1,8 @@
+import { createScheduleSync } from '../../services/schoolSchedule/ScheduleSyncPlatform';
+import { AuthFlowError } from '../../services/auth/AuthFailure';
+import { authenticationSession } from '../../services/auth/AuthenticationSession';
+import { TokenStore } from '../../services/storage/tokenStore';
+import { TeachingCenterError } from '../../services/school/TeachingCenterResponse';
 import { uiBack, uiShowToast } from '../../utils/uiContextBridge';
 import {
   applyCourseScheduleSettingsToAppStorage,
@@ -9,12 +14,9 @@ import {
   periodTimesToText,
   ScheduleDisplaySettings,
 } from '../../services/schoolSchedule/ScheduleSettingsModels';
-import { CourseScheduleRepository } from '../../services/schoolSchedule/CourseScheduleRepository';
 import { ScheduleLocalStore } from '../../services/schoolSchedule/ScheduleLocalStore';
 import type { PeriodTime } from '../../services/jw/periodTimes';
 import { CourseTermRepository } from '../../services/jw/courseTermRepository';
-import { ExamScheduleRepository } from '../../services/jw/examScheduleRepository';
-import { CourseScheduleApiRepository } from '../../services/jw/courseScheduleApiRepository';
 import { detectSchoolLoginMode } from '../../services/school/SchoolNetworkProbe';
 import type { SchoolLoginMode } from '../../services/school/SchoolAuthTypes';
 import { doOperationRequiresLogin, LoginHealthService } from '../../services/auth/LoginHealthService';
@@ -94,7 +96,22 @@ struct CalendarSettingPage {
     customStyle: true
   });
 
+  private pageRevision: number = 0;
+  private stopIdentityObserver: (() => void) | null = null;
+  aboutToDisappear(): void {
+    this.pageRevision += 1;
+    if (this.stopIdentityObserver) this.stopIdentityObserver();
+    this.stopIdentityObserver = null;
+  }
+
   aboutToAppear(): void {
+    this.stopIdentityObserver = authenticationSession.observeIdentity(() => {
+      this.pageRevision++;
+      this.currentTerm = '';
+      this.firstDay = '';
+      this.termOptions = [];
+      this.showTermOptions = false;
+    });
     this.loadSettings();
   }
 
@@ -277,8 +294,10 @@ struct CalendarSettingPage {
   }
 
   private loadSettings(): void {
+    const revision = this.pageRevision;
     this.settingsStore.load()
       .then((settings: ScheduleDisplaySettings) => {
+        if (revision !== this.pageRevision) return;
         this.applySettings(settings);
         if (settings.currentTerm.length === 0) {
           this.fetchDefaultCurrentTerm();
@@ -291,8 +310,8 @@ struct CalendarSettingPage {
 
   private saveSettings(settings: ScheduleDisplaySettings, successMessage: string, silent: boolean = false): void {
     this.settingsStore.save(settings)
-      .then(() => {
-        this.applySettings(settings);
+      .then(async () => {
+        this.applySettings(await this.settingsStore.load());
         if (!silent) {
           uiShowToast(this.getUIContext(), { message: successMessage });
         }
@@ -303,27 +322,7 @@ struct CalendarSettingPage {
   }
 
   private saveCurrentTerm(term: string, silent: boolean = false): void {
-    const trimmed = term.trim();
-    this.settingsStore.load()
-      .then((settings: ScheduleDisplaySettings) => {
-        const next = normalizeScheduleDisplaySettings({
-          currentTerm: trimmed,
-          firstDayISO: settings.firstDayISO,
-          showSaturday: settings.showSaturday,
-          showSunday: settings.showSunday,
-          showBorder: settings.showBorder,
-          showHighlightToday: settings.showHighlightToday,
-          showDivider: settings.showDivider,
-          showCurrentTime: settings.showCurrentTime,
-          showExamInfo: settings.showExamInfo,
-          periodTimes: settings.periodTimes,
-        });
-        this.saveSettings(next, "切换学期成功", silent);
-        this.fetchFirstDayForTerm(trimmed, true);
-      })
-      .catch(() => {
-        uiShowToast(this.getUIContext(), { message: "设置保存失败" });
-      });
+    this.fetchFirstDayForTerm(term.trim(), silent);
   }
 
   updateSetting(changes: Partial<SettingData>): void {
@@ -376,18 +375,13 @@ struct CalendarSettingPage {
     this.isGettingCourses = true;
     uiShowToast(this.getUIContext(), { message: "正在获取课表..." });
     try {
-      const repo: CourseScheduleRepository = await this.createCourseRefreshRepository(filesDir);
-      await doOperationRequiresLogin<CourseScheduleItem[]>(
-        async (): Promise<CourseScheduleItem[]> => await repo.refreshCourses(this.currentTerm, this.firstDay, periodTimes),
-        async () => await this.loginHealthService.checkLogin(),
-        'jxzx',
-      );
-      uiShowToast(this.getUIContext(), { message: "获取成功" });
+      const revision = this.pageRevision;
+      await createScheduleSync(filesDir).refresh('courses', this.currentTerm,
+        () => {}, () => revision === this.pageRevision);
+      uiShowToast(this.getUIContext(), { message: '获取成功' });
     } catch (error) {
-      const message = error instanceof Error && error.message.includes('教务应用登录态不可用')
-        ? error.message
-        : "获取失败，请检查登录状态";
-      uiShowToast(this.getUIContext(), { message });
+      if (error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
+      uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '课表同步失败' });
     } finally {
       this.isGettingCourses = false;
     }
@@ -407,18 +401,13 @@ struct CalendarSettingPage {
       return;
     }
     try {
-      const repo: CourseScheduleRepository = await this.createExamRefreshRepository(filesDir);
-      const exams: ExamScheduleItem[] = await doOperationRequiresLogin<ExamScheduleItem[]>(
-        async (): Promise<ExamScheduleItem[]> => await repo.refreshExams(this.currentTerm),
-        async () => await this.loginHealthService.checkLogin(),
-        'jxzx',
-      );
-      uiShowToast(this.getUIContext(), { message: `获取成功，共 ${exams.length} 条` });
+      const revision = this.pageRevision;
+      const result = await createScheduleSync(filesDir).refresh('exams', this.currentTerm,
+        () => {}, () => revision === this.pageRevision);
+      uiShowToast(this.getUIContext(), { message: `获取成功，共 ${result.examCount} 条` });
     } catch (error) {
-      const message = error instanceof Error && error.message.includes('教务应用登录态不可用')
-        ? error.message
-        : "获取失败，请检查登录状态";
-      uiShowToast(this.getUIContext(), { message });
+      if (error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
+      uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '考试同步失败' });
     } finally {
       this.isGettingExams = false;
     }
@@ -433,13 +422,25 @@ struct CalendarSettingPage {
 
     this.isSyncingSystemCalendar = true;
     try {
+      const revision = authenticationSession.current();
+      const pageRevision = this.pageRevision;
+      const owner = await authenticationSession.serialize(async () => new TokenStore().getUsername());
+      authenticationSession.assertCurrent(revision);
+      const assertActive = async (): Promise<void> => {
+        authenticationSession.assertCurrent(revision);
+        if (pageRevision !== this.pageRevision || await new TokenStore().getUsername() !== owner) {
+          throw new AuthFlowError('interaction_cancelled', '已取消系统日历同步');
+        }
+        authenticationSession.assertCurrent(revision);
+      };
+      await assertActive();
       const store = new ScheduleLocalStore({ filesDir });
       const periodTimes: PeriodTime[] = parsePeriodTimesText(this.timeTableString);
       const drafts: SystemCalendarEventDraft[] = buildScheduleCalendarEventDrafts({
-        courses: store.loadCourses(),
-        exams: store.loadExams(),
+        courses: store.loadCourses(owner),
+        exams: store.loadExams(owner),
         customSchedules: store.loadCustomSchedules(),
-        firstDayISO: this.firstDay,
+        firstDayISO: store.loadScheduleInfo(owner)?.firstDayISO || '',
         periodTimes,
       });
       if (drafts.length === 0) {
@@ -453,11 +454,13 @@ struct CalendarSettingPage {
       }
 
       const result: SystemCalendarSyncResult = await syncSystemCalendarEventDrafts(
-        new SystemCalendarService(),
+        new SystemCalendarService(assertActive),
         drafts,
+        assertActive,
       );
       uiShowToast(this.getUIContext(), { message: formatSystemCalendarSyncMessage(result) });
     } catch (error) {
+      if (error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
       const message = error instanceof Error && error.message.length > 0
         ? error.message
         : "写入系统日历失败";
@@ -509,49 +512,9 @@ struct CalendarSettingPage {
     return new CourseTermRepository({ mode, debug: true });
   }
 
-  private async createExamRefreshRepository(filesDir: string): Promise<CourseScheduleRepository> {
-    const mode = await this.detectSchoolModeForJxzx();
-    return new CourseScheduleRepository({
-      localStore: new ScheduleLocalStore({ filesDir }),
-      examSource: new ExamScheduleRepository({
-        mode,
-        debug: true,
-      }),
-    });
-  }
-
-  private async createCourseRefreshRepository(filesDir: string): Promise<CourseScheduleRepository> {
-    const mode = await this.detectSchoolModeForJxzx();
-    return new CourseScheduleRepository({
-      localStore: new ScheduleLocalStore({ filesDir }),
-      courseSource: new CourseScheduleApiRepository({
-        mode,
-        debug: true,
-      }),
-    });
-  }
-
   private fetchDefaultCurrentTerm(): void {
     this.isGettingCurrentTerm = true;
-    this.createTermRepository()
-      .then((repo: CourseTermRepository) => doOperationRequiresLogin<string>(
-        async (): Promise<string> => await repo.getCurrentTerm(),
-        async () => await this.loginHealthService.checkLogin(),
-        'jxzx',
-      ))
-      .then((term: string) => {
-        this.isGettingCurrentTerm = false;
-        if (term.length > 0) {
-          this.saveCurrentTerm(term, true);
-        }
-      })
-      .catch((error: Error) => {
-        this.isGettingCurrentTerm = false;
-        const message = error.message.includes('教务应用登录态不可用')
-          ? error.message
-          : "自动获取当前学期失败，请检查登录状态";
-        uiShowToast(this.getUIContext(), { message });
-      });
+    this.syncCalendar('', true).finally(() => { this.isGettingCurrentTerm = false; });
   }
 
   private handleOpenTermOptions(): void {
@@ -582,7 +545,7 @@ struct CalendarSettingPage {
       })
       .catch((error: Error) => {
         this.isGettingTerms = false;
-        const message = error.message.includes('教务应用登录态不可用')
+        const message = error instanceof TeachingCenterError || error.message.includes('教务应用登录态不可用')
           ? error.message
           : "获取学期列表失败，请检查登录状态";
         uiShowToast(this.getUIContext(), { message });
@@ -596,41 +559,21 @@ struct CalendarSettingPage {
 
   private fetchFirstDayForTerm(term: string, silent: boolean): void {
     this.isGettingFirstDay = true;
-    this.createTermRepository()
-      .then((repo: CourseTermRepository) => doOperationRequiresLogin<string>(
-        async (): Promise<string> => await repo.getFirstDay(term),
-        async () => await this.loginHealthService.checkLogin(),
-        'jxzx',
-      ))
-      .then((firstDay: string) => {
-        this.isGettingFirstDay = false;
-        this.settingsStore.load()
-          .then((settings: ScheduleDisplaySettings) => {
-            const next = normalizeScheduleDisplaySettings({
-              currentTerm: settings.currentTerm,
-              firstDayISO: firstDay,
-              showSaturday: settings.showSaturday,
-              showSunday: settings.showSunday,
-              showBorder: settings.showBorder,
-              showHighlightToday: settings.showHighlightToday,
-              showDivider: settings.showDivider,
-              showCurrentTime: settings.showCurrentTime,
-              showExamInfo: settings.showExamInfo,
-              periodTimes: settings.periodTimes,
-            });
-            this.saveSettings(next, "学期起始日期已更新", silent);
-          })
-          .catch(() => {
-            uiShowToast(this.getUIContext(), { message: "学期起始日期保存失败" });
-          });
-      })
-      .catch((error: Error) => {
-        this.isGettingFirstDay = false;
-        const message = error.message.includes('教务应用登录态不可用')
-          ? error.message
-          : "获取学期起始日期失败，请检查登录状态";
-        uiShowToast(this.getUIContext(), { message });
-      });
+    this.syncCalendar(term, silent).finally(() => { this.isGettingFirstDay = false; });
+  }
+
+  private async syncCalendar(term: string, silent: boolean): Promise<void> {
+    const revision = this.pageRevision;
+    try {
+      const result = await createScheduleSync(this.getFilesDir()).refresh('calendar', term,
+        () => {}, () => revision === this.pageRevision);
+      this.currentTerm = result.term;
+      this.firstDay = result.firstDay;
+      if (!silent) uiShowToast(this.getUIContext(), { message: '学期和首日已更新' });
+    } catch (error) {
+      if (error instanceof AuthFlowError && error.kind === 'interaction_cancelled') return;
+      uiShowToast(this.getUIContext(), { message: error instanceof Error ? error.message : '校历更新失败' });
+    }
   }
 
   @Builder
