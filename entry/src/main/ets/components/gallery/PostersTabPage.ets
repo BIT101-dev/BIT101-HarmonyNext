@@ -101,7 +101,7 @@ export struct PostersTabPage {
           // 2. 分割线 (UI 对齐 Android Divider)
           .divider({
             strokeWidth: 0.5,
-            color: '#14000000', // 对应 Android: onSurface.copy(alpha = 0.08f)
+            color: $r('sys.color.ohos_id_color_list_separator'),
             startMargin: 0,
             endMargin: 0
           })

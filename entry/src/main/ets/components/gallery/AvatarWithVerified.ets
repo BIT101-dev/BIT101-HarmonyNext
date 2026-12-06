@@ -43,10 +43,10 @@ export struct AvatarWithVerified {
         .height(this.avatarSize)
         .borderRadius(this.avatarSize / 2)
         .objectFit(ImageFit.Cover)
-        .backgroundColor('#F3F4F6')
+        .backgroundColor($r('sys.color.ohos_id_color_button_normal'))
         .onClick(() => {
           if (this.onClickUser) this.onClickUser();
-        })
+        }, 12)
 
       // 2. 认证图标
       if (this.isVerified()) {

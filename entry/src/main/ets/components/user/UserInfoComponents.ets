@@ -139,10 +139,10 @@ export struct AvatarWithName {
           .width(80)
           .height(80)
           .borderRadius(40)
-          .backgroundColor('#f0f0f0')
+          .backgroundColor($r('sys.color.ohos_id_color_button_normal'))
           .objectFit(ImageFit.Cover)
           .margin({ bottom: 12 })
-          .border({ width: 0.5, color: '#1A000000' })
+          .border({ width: 0.5, color: $r('sys.color.ohos_id_color_list_separator') })
 
         // 2. 名字 + 按钮
         Row() {
@@ -155,8 +155,8 @@ export struct AvatarWithName {
             Text(this.user.identity.text)
               .fontSize(10)
               .fontWeight(FontWeight.Bold)
-              .fontColor(Color.White)
-              .backgroundColor(this.user.identity.color || '#CCCCCC')
+              .fontColor(this.user.identity.color ? Color.White : $r('sys.color.font_primary'))
+              .backgroundColor(this.user.identity.color || $r('sys.color.ohos_id_color_button_normal'))
               .padding({ left: 4, right: 4, top: 1, bottom: 1 })
               .borderRadius(4)
               .margin({ left: 6 })

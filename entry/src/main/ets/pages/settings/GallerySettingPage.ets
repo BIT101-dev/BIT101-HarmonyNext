@@ -58,6 +58,7 @@ struct GallerySettingPage {
         }
         ListItem() {
           GalleryToggleSetting({ title: '允许横向滑动', description: '关闭后仍可点击话廊顶部标签切换',
+            controlId: 'gallery-swipe-setting',
             selected: this.settings.allowHorizontalScroll, canChange: !this.saving,
             onChange: (value: boolean) => { this.change('scroll', value); } })
         }
@@ -89,6 +90,7 @@ struct GallerySettingPage {
 
 @Component
 struct GalleryToggleSetting {
+  @Prop controlId: string = '';
   @Prop title: string = '';
   @Prop description: string = '';
   @Prop selected: boolean = false;
@@ -102,6 +104,7 @@ struct GalleryToggleSetting {
         Text(this.description).fontSize(13).fontColor($r('sys.color.font_secondary'))
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.selected }).enabled(this.canChange)
+        .id(this.controlId || this.title)
         .onChange((value: boolean) => { this.onChange(value); })
     }.padding(16).width('100%').backgroundColor($r('sys.color.ohos_id_color_card_bg'))
   }

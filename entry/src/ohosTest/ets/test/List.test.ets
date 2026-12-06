@@ -1,5 +1,7 @@
 import scheduleSnapshotDeviceTest from './ScheduleSnapshot.test';
 import themeRuntimeTest from './ThemeRuntime.test';
+import mapDiskTest from './MapDisk.test';
+import mapSettingsTest from '../../../test/MapSettings.test';
 import scheduleWidgetDeliveryTest from '../../../test/ScheduleWidgetDelivery.test';
 import teachingCenterCookiesDeviceTest from './TeachingCenterCookies.test';
 import teachingCenterPoolTest from '../../../test/TeachingCenterPool.test';
@@ -48,6 +50,8 @@ export default function testsuite() {
   teachingCenterTest();
   abilityTest();
   themeRuntimeTest();
+  mapDiskTest();
+  mapSettingsTest();
   communityRequestTest();
   loginCoordinatorTest();
   bit101LoginFlowTest();

@@ -91,6 +91,10 @@ export default struct PostPage {
             }
             .height('100%')
             .justifyContent(FlexAlign.Center)
+            .accessibilityGroup(true)
+            .accessibilityText(item)
+            .accessibilitySelected(this.currentIndex === index)
+            .id('gallery-tab-' + index)
             .onClick(() => {
               this.currentIndex = index;
               this.controller.changeIndex(index);

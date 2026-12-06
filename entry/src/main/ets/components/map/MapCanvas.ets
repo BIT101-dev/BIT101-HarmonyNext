@@ -76,7 +76,7 @@ export struct MapCanvas {
       Text('改变地图显示范围；近期瓦片缓存保留 7 天，最多 10 MB')
         .fontSize(12).fontColor($r('sys.color.font_secondary')).margin({ bottom: 8 })
       Row() {
-        Text("1.0").fontSize(12).fontColor(Color.Gray)
+        Text("1.0").fontSize(12).fontColor($r('sys.color.font_secondary'))
         Slider({
           value: this.currentZoom,
           min: 1,
@@ -91,7 +91,7 @@ export struct MapCanvas {
               this.setMapZoom(value);
             }
           })
-        Text("19.0").fontSize(12).fontColor(Color.Gray)
+        Text("19.0").fontSize(12).fontColor($r('sys.color.font_secondary'))
       }
     }
     .padding(20)
@@ -182,9 +182,10 @@ export struct MapCanvas {
 
       Column({ space: 15 }) {
         Button({ type: ButtonType.Circle }) {
-          Text("设").fontColor(Color.White).fontSize(16)
+          Text("设").fontColor($r('sys.color.font_primary')).fontSize(16)
         }
-        .width(50).height(50).backgroundColor('#6200EE')
+        .width(50).height(50).backgroundColor($r('sys.color.ohos_id_color_card_bg'))
+        .accessibilityText('地图设置')
         .bindSheet($$this.isSettingsOpen, this.SettingsPanel(), {
           height: SheetSize.FIT_CONTENT,
           dragBar: true,
@@ -193,15 +194,17 @@ export struct MapCanvas {
         .onClick(() => this.isSettingsOpen = true)
 
         Button({ type: ButtonType.Circle }) {
-          Text("乡").fontColor(Color.White).fontSize(16)
+          Text("乡").fontColor($r('sys.color.font_primary')).fontSize(16)
         }
-        .width(50).height(50).backgroundColor('#03DAC6')
+        .width(50).height(50).backgroundColor($r('sys.color.ohos_id_color_card_bg'))
+        .accessibilityText('定位到良乡校区')
         .onClick(() => this.goToLocation(MapConstants.LiangXiang))
 
         Button({ type: ButtonType.Circle }) {
-          Text("村").fontColor(Color.White).fontSize(16)
+          Text("村").fontColor($r('sys.color.font_primary')).fontSize(16)
         }
-        .width(50).height(50).backgroundColor('#018786')
+        .width(50).height(50).backgroundColor($r('sys.color.ohos_id_color_card_bg'))
+        .accessibilityText('定位到中关村校区')
         .onClick(() => this.goToLocation(MapConstants.ZhongGuanCun))
       }
       .padding({ right: 20, bottom: 50 })

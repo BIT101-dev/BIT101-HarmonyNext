@@ -145,8 +145,8 @@ export struct PosterCard {
         // 默认卡片点击行为
         uiShowToast(this.getUIContext(), { message: `打开帖子详情 ID: ${this.poster.id}` });
       }
-    })
-    // ✅ 补全这里：绑定全屏模态，实现大图预览
+    }, 12)
+    // A horizontal drag must not open a post when tab swiping is disabled.
     .bindContentCover(this.isPreviewOpen, this.PhotoViewerBuilder(), {
       modalTransition: ModalTransition.ALPHA,
       backgroundColor: Color.Black,
@@ -255,7 +255,7 @@ export struct PosterCard {
       .objectFit(ImageFit.Cover)
       .borderRadius(4)
       .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
-      .onClick(() => this.onImageClick(0))
+      .onClick(() => this.onImageClick(0), 12)
   }
 
   @Builder
@@ -273,7 +273,7 @@ export struct PosterCard {
             .objectFit(ImageFit.Cover)
             .borderRadius(4)
             .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
-            .onClick(() => this.onImageClick(index))
+            .onClick(() => this.onImageClick(index), 12)
         }
       })
     }

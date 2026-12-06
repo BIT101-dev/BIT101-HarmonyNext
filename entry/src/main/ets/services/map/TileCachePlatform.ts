@@ -40,6 +40,8 @@ class DiskTileCache implements TileCacheBackend {
   }
 
   async write(entry: TileCacheEntry, data: ArrayBuffer): Promise<void> {
+    // The OS can reclaim the cache directory while this service is still alive.
+    if (!await fs.access(this.directory)) await fs.mkdir(this.directory);
     const file = await fs.open(this.path(entry), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     let complete = false;
     try {

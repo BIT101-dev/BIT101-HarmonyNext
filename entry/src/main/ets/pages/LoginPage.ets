@@ -199,7 +199,6 @@ struct LoginPage {
       Row({ space: 8 }) {
         Button(this.busy ? '处理中…' : '登录')
           .type(ButtonType.Capsule)
-          .backgroundColor(this.busy ? '#9CA3AF' : '#2563EB')
           .enabled(!this.busy && !!this.sid && !!this.password)
           .onClick(() => this.onLogin())
       }
