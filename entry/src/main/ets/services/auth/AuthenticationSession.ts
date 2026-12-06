@@ -40,6 +40,17 @@ export class AuthenticationSession {
     return domain === 'community' ? this.communityVersion : this.schoolVersion;
   }
 
+  communityGuard(): () => void {
+    const revision = this.current();
+    const version = this.domainVersion('community');
+    return () => {
+      this.assertCurrent(revision);
+      if (this.loggingOut || version !== this.communityVersion) {
+        throw new AuthFlowError('interaction_cancelled', '社区会话已改变，请重试');
+      }
+    };
+  }
+
   changed(domain: 'community' | 'school'): void {
     if (domain === 'community') this.communityVersion += 1;
     else {

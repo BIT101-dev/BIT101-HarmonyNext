@@ -13,8 +13,10 @@ struct FollowListPage {
   private navigating: boolean = false;
   private needsRefresh: boolean = false;
   private stopObserving: () => void = () => {};
+  private active: boolean = false;
 
   aboutToAppear(): void {
+    this.active = true;
     const params = uiGetParams(this.getUIContext()) as Record<string, Object>;
     this.mode = params?.['mode'] === 'followers' ? 'followers' : 'followings';
     this.model = new FollowListModel(new UserRepository(), this.mode, (state: FollowListSnapshot) => {
@@ -33,21 +35,25 @@ struct FollowListPage {
   }
 
   aboutToDisappear(): void {
+    this.active = false;
     this.stopObserving();
     this.model?.cancel();
   }
 
   private async start(): Promise<void> {
     try {
-      if (!(await isAuthedBit101())) { await this.gotoLogin(); return; }
+      const authed = await isAuthedBit101();
+      if (!this.active) return;
+      if (!authed) { await this.gotoLogin(); return; }
       await this.model?.refresh();
     } catch (_) {
+      if (!this.active) return;
       this.state = { users: [], loading: false, hasMore: true, error: '加载失败，请重试', requiresLogin: false };
     }
   }
 
   private async gotoLogin(): Promise<void> {
-    if (this.navigating) return;
+    if (this.navigating || !this.active) return;
     this.navigating = true;
     try {
       await uiReplaceUrl(this.getUIContext(), {

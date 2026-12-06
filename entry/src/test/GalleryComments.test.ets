@@ -22,6 +22,20 @@ class CommentHttpFixture implements ReactionHttpSource {
 
 export default function galleryCommentsTest() {
   describe('Filtered gallery pagination and comment submission', () => {
+    it('rebinds the view observer while a page is in flight and publishes only to the active view', 0, async () => {
+      let complete: (rows: number[]) => void = () => {};
+      let oldUpdates = 0;
+      let shown: number[] = [];
+      const pager = new FilteredPager<number>(() => new Promise<number[]>(resolve => { complete = resolve; }),
+        rows => rows, value => value, () => { oldUpdates++; });
+      const pending = pager.refresh();
+      const updates = oldUpdates;
+      pager.observe(state => { shown = state.items; });
+      complete([7]);
+      await pending;
+      expect(shown.join(',')).assertEqual('7');
+      expect(oldUpdates).assertEqual(updates);
+    });
     it('requests page zero and sort explicitly and preserves image-only request bodies', 0, async () => {
       const source = new CommentHttpFixture();
       const service = new ReactionService(source);

@@ -4,6 +4,7 @@ import { Logger } from '../../utils/Logger';
 import preferences from '@ohos.data.preferences';
 import type { CookieDump } from '../../core/network/cookieJar';
 import { guardAsyncStorage } from './storageGuard';
+import { migrateLegacyLexueJar } from './LegacyLexueMigration';
 
 const PREF_FILE = 'bit101_prefs';
 
@@ -76,20 +77,10 @@ export class LexueCookieStore {
     const pref = await this.getPref();
     const key = this.getKeyForScope();
 
-    // 先按作用域的 key 读
-    let raw = await guardAsyncStorage('LexueCookieStore.loadCookieDump', async () =>
+    await migrateLegacyLexueJar(pref);
+    const raw = await guardAsyncStorage('LexueCookieStore.loadCookieDump', async () =>
       (await pref.get(key, null)) as string | null,
     );
-
-    // 为了兼容旧版本：inner 模式下如果新 key 没有数据，再尝试读老 key
-    if (!raw && this.scope === 'inner') {
-      raw = await guardAsyncStorage('LexueCookieStore.loadCookieDump.legacy', async () =>
-        (await pref.get(
-          KEY_LEXUE_COOKIE_JAR_LEGACY,
-          null,
-        )) as string | null,
-      );
-    }
 
     if (!raw) return null;
 

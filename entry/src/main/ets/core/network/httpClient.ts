@@ -1,5 +1,5 @@
 // entry/src/main/ets/core/network/httpClient.ts
-import http from '@ohos.net.http';
+import { requestText } from './textTransport';
 import { guardAsyncStorage } from '../../services/storage/storageGuard';
 import { captureCommunityRequest, refreshRejectedCookie } from './AuthRetryHook';
 import { authenticationSession } from '../../services/auth/AuthenticationSession';
@@ -62,7 +62,7 @@ export class HttpClient {
 
   protected async requestOnce<T>(req: HttpRequest): Promise<HttpResponse<T>> {
     const url = this.buildUrl(req.url);
-    const method = (req.method || 'GET') as http.RequestMethod;
+    const method = req.method ?? 'GET';
 
     const headers: Record<string, string> = {
       'Accept': 'application/json, text/plain, */*',
@@ -79,41 +79,36 @@ export class HttpClient {
       extraData = req.rawBody as any;
     }
 
-    const client = http.createHttp();
-    try {
-      const res = await guardAsyncStorage('HttpClient.request', async () =>
-        await client.request(url, {
-          method,
-          header: headers,
-          extraData,
-          connectTimeout: req.connectTimeoutMs ?? 15000,
-          readTimeout: req.readTimeoutMs ?? 15000
-        }),
-      );
+    const res = await guardAsyncStorage('HttpClient.request', async () =>
+      await requestText(url, {
+        method,
+        header: headers,
+        extraData,
+        connectTimeout: req.connectTimeoutMs ?? 15000,
+        readTimeout: req.readTimeoutMs ?? 15000
+      }),
+    );
 
-      const status = res.responseCode ?? 0;
-      const text = (res.result as string) ?? '';
-      const headersRaw = res.header || {};
-      const headersNorm: Record<string, string | string[]> = {};
-      Object.keys(headersRaw).forEach(k => {
-        const v = (headersRaw as any)[k];
-        headersNorm[k.toLowerCase()] = v;
-      });
+    const status = res.responseCode ?? 0;
+    const text = (res.result as string) ?? '';
+    const headersRaw = res.header || {};
+    const headersNorm: Record<string, string | string[]> = {};
+    Object.keys(headersRaw).forEach(k => {
+      const v = (headersRaw as any)[k];
+      headersNorm[k.toLowerCase()] = v;
+    });
 
-      let data: any = undefined;
-      if (text) {
-        try { data = JSON.parse(text); } catch { /* not json, keep text */ }
-      }
-
-      if (status < 200 || status >= 300) {
-        const retryHeader = headersNorm['retry-after'];
-        throw new ApiError(`HTTP ${status}`, status, text,
-          typeof retryHeader === 'string' ? retryHeader : retryHeader?.[0]);
-      }
-
-      return { status, headers: headersNorm, text, data };
-    } finally {
-      client.destroy();
+    let data: any = undefined;
+    if (text) {
+      try { data = JSON.parse(text); } catch { /* not json, keep text */ }
     }
+
+    if (status < 200 || status >= 300) {
+      const retryHeader = headersNorm['retry-after'];
+      throw new ApiError(`HTTP ${status}`, status, text,
+        typeof retryHeader === 'string' ? retryHeader : retryHeader?.[0]);
+    }
+
+    return { status, headers: headersNorm, text, data };
   }
 }

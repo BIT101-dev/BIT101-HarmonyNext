@@ -8,6 +8,7 @@ import teachingCenterRecoveryTest from './TeachingCenterRecovery.test';
 import teachingCenterScopeTest from './TeachingCenterScope.test';
 import teachingCenterTest from './TeachingCenter.test';
 import communityRequestTest from './CommunityRequest.test';
+import schoolUpgradeTest from './SchoolUpgrade.test';
 import webLogoutTest from './WebLogout.test';
 import credentialTest from './Credential.test';
 import messageTest from './Message.test';
@@ -62,6 +63,7 @@ export default function testsuite() {
   teachingCenterScopeTest();
   teachingCenterTest();
   communityRequestTest();
+  schoolUpgradeTest();
   galleryFilterTest();
   gallerySettingsTest();
   galleryCommentsTest();

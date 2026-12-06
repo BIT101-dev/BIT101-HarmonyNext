@@ -173,6 +173,17 @@ export default function teachingCenterRecoveryTest() {
       client.rejectLanding = true;
       expect(await failure(async () => { await prepareTeachingCenter(client, 'https://jxzxehallapp.bit.edu.cn'); return ''; })).assertEqual('access_denied');
     });
+    it('the main-login preflight validates all teaching resources before reporting success', 0, async () => {
+      const client = new CallbackClient();
+      const auth = new SchoolAuthService();
+      await auth.validateTeachingCenterSession('https://jxzxehallapp.bit.edu.cn', 'kxjasbyMobile', client);
+      expect(client.paths.length).assertEqual(4);
+      client.rejectLanding = true;
+      expect(await failure(async () => {
+        await auth.validateTeachingCenterSession('https://jxzxehallapp.bit.edu.cn', 'kxjasbyMobile', client);
+        return '';
+      })).assertEqual('access_denied');
+    });
     it('a non-teaching callback source error is never treated as an authenticated landing', 0, async () => {
       const client = new CallbackClient(); const auth = new SchoolAuthService({ client });
       auth.restoreCookieDump([{ name: 'TGC', value: 'fixture', domain: 'sso.bit.edu.cn', path: '/', secure: true, httpOnly: true }]);

@@ -31,6 +31,8 @@ export class SystemCalendarCase extends DebugCase {
       reminderMinutes: [],
     };
 
+    const cleanup: SystemCalendarEventDraft[] = [draft];
+    try {
     this.logInfo('draft identifier =', draft.identifier);
 
     const first: SystemCalendarSyncResult = await syncSystemCalendarEventDrafts(service, [draft]);
@@ -72,6 +74,7 @@ export class SystemCalendarCase extends DebugCase {
       firstDayISO: '2026-07-06',
       periodTimes,
     });
+    cleanup.push(...courseDrafts);
     this.logInfo('course drafts count =', courseDrafts.length);
     this.assertTrue(courseDrafts.length === 2, 'course should expand to two events');
 
@@ -93,5 +96,13 @@ export class SystemCalendarCase extends DebugCase {
     }
     this.logInfo('deleted course events =', courseDeleted);
     this.assertTrue(courseDeleted >= 2, 'debug course events should be deleted');
+    } finally {
+      for (const item of cleanup) {
+        await service.deleteEventsByIdentifier(item.identifier, item.startTime, item.endTime);
+      }
+    }
+    for (const item of cleanup) {
+      this.assertTrue(!await service.hasEvent(item.identifier, item.startTime, item.endTime), 'test event cleanup');
+    }
   }
 }

@@ -4,6 +4,8 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Logger } from '../../utils/Logger';
+import { communityClientHeaders } from './CommunityClientInfo';
+import { isCommunityRequestUrl } from './AuthRetryHook';
 import { guardAsyncStorage } from '../../services/storage/storageGuard';
 const logger = new Logger('RcpSession');
 // ================= 对外类型定义 =================
@@ -26,6 +28,7 @@ export interface RcpRequestOptions {
   maxAutoRedirects?: number;
   collectTimeInfo?: boolean;
   timeoutMs?: number;
+  connectTimeoutMs?: number;
 }
 
 export interface RcpResponseData {
@@ -133,10 +136,10 @@ export class RcpSession {
     }
 
     // 2) 合并 headers
-    const mergedHeaders: Record<string, string> = {
+    const mergedHeaders = await communityClientHeaders(finalUrl, {
       ...this.defaultHeaders,
       ...(headers ?? {}),
-    };
+    });
 
     // CookieJar（如果有的话）
     if (this.cookieJar) {
@@ -190,14 +193,14 @@ export class RcpSession {
 
     const cfg: any = {
       transfer: {
-        autoRedirect: finalAutoRedirect,
+        autoRedirect: !isCommunityRequestUrl(finalUrl) && finalAutoRedirect,
         maxAutoRedirects: finalMaxRedirects,
       },
     };
 
     if (finalTimeoutMs && finalTimeoutMs > 0) {
       cfg.transfer.timeout = {
-        connectMs: finalTimeoutMs,
+        connectMs: options?.connectTimeoutMs ?? finalTimeoutMs,
         transferMs: finalTimeoutMs,
         inactivityMs: finalTimeoutMs,
       };

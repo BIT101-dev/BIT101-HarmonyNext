@@ -1,4 +1,6 @@
-import { unreadStore } from '../services/message/UnreadStore';
+import { unreadStore, UnreadStore } from '../services/message/UnreadStore';
+import { observeCommunitySession } from '../services/auth/CommunitySessionEvents';
+import { authenticationSession } from '../services/auth/AuthenticationSession';
 import { LoginHealthService } from '../services/auth/LoginHealthService';
 import { badgeText } from '../services/message/MessageModels';
 import { Logger } from '../utils/Logger';
@@ -41,19 +43,26 @@ export default struct MePage {
   private scroller: Scroller = new Scroller();
 
   // 仓库
-  private userRepo: UserRepository = new UserRepository();
-  private posterRepo: PosterRepository = new PosterRepository();
-  private tokenStore: TokenStore = new TokenStore();
+  userRepo: UserRepository = new UserRepository();
+  posterRepo: PosterRepository = new PosterRepository();
+  tokenStore: TokenStore = new TokenStore();
+  unread: UnreadStore = unreadStore;
+  clearSession: () => Promise<void> = () => new LoginHealthService().clearLoginState();
+  private stopCommunity: () => void = () => {};
+  private stopIdentity: () => void = () => {};
+  private viewGeneration: number = 0;
   private stopObservingRelations: () => void = () => {};
   private relationRequest: number = 0;
 
   aboutToAppear() {
-    this.stopUnread = unreadStore.observe(state => { this.unreadTotal = state.total; });
+    this.stopUnread = this.unread.observe(state => { this.unreadTotal = state.total; });
+    this.stopCommunity = observeCommunitySession(() => { this.bootstrap(); });
+    this.stopIdentity = authenticationSession.observeIdentity(() => { this.bootstrap(); });
     this.stopObservingRelations = observeUserRelations(() => { this.refreshRelationCounts(); });
     this.bootstrap();
   }
 
-  aboutToDisappear(): void { this.stopObservingRelations(); this.stopUnread(); }
+  aboutToDisappear(): void { this.viewGeneration++; this.relationRequest++; this.stopIdentity(); this.stopCommunity(); this.stopObservingRelations(); this.stopUnread(); }
 
   private async refreshRelationCounts(): Promise<void> {
     if (!this.authed) return;
@@ -71,6 +80,9 @@ export default struct MePage {
 
   // ---------------- 业务逻辑 ----------------
   private async bootstrap() {
+    const generation = ++this.viewGeneration;
+    this.relationRequest++;
+    this.isPostersLoading = false;
     this.loading = true;
     this.err = '';
     this.userInfo = null;
@@ -79,20 +91,24 @@ export default struct MePage {
     this.currentPage = 0;
     this.hasMore = true;
 
-    this.authed = await this.tokenStore.isLoggedInBit101();
-    this.schoolUsername = await this.tokenStore.isSchoolIdentityVerified()
-      ? await this.tokenStore.getUsername() ?? '' : '';
-
-    if (!this.authed) {
-      unreadStore.reset();
-      this.loading = false;
-      return;
-    }
-
     try {
-      unreadStore.refresh();
+      const authed = await this.tokenStore.isLoggedInBit101();
+      const schoolUsername = await this.tokenStore.isSchoolIdentityVerified()
+        ? await this.tokenStore.getUsername() ?? '' : '';
+      if (generation !== this.viewGeneration) return;
+      this.authed = authed;
+      this.schoolUsername = schoolUsername;
+
+      if (!this.authed) {
+        this.unread.reset();
+        this.loading = false;
+        return;
+      }
+
+      this.unread.refresh();
       // 0 = 当前登录用户
       const data = await this.userRepo.getUserInfo('0');
+      if (generation !== this.viewGeneration) return;
       this.userInfo = data;
 
       this.uiUser = {
@@ -108,12 +124,13 @@ export default struct MePage {
 
       await this.loadPosters(false);
     } catch (e) {
+      if (generation !== this.viewGeneration) return;
       const m: string = (e as Error).message || String(e);
       this.err = m;
       this.userInfo = null;
       this.uiUser = null;
     } finally {
-      this.loading = false;
+      if (generation === this.viewGeneration) this.loading = false;
     }
   }
 
@@ -124,12 +141,14 @@ export default struct MePage {
     if (isLoadMore && !this.hasMore) return;
 
     this.isPostersLoading = true;
+    const generation = this.viewGeneration;
     const pageToFetch = isLoadMore ? this.currentPage + 1 : 0;
 
     try {
       // 自己主页时按后端约定使用 uid = 0
       let requestUid: number = this.userInfo.own ? 0 : this.userInfo.user.id;
       const newPosters = await this.posterRepo.getPostersOfUser(requestUid, pageToFetch);
+      if (generation !== this.viewGeneration) return;
 
       if (isLoadMore) {
         this.posters = [...this.posters, ...newPosters];
@@ -144,13 +163,13 @@ export default struct MePage {
     } catch (e) {
       this.logger.error('[MePage] loadPosters error', e);
     } finally {
-      this.isPostersLoading = false;
+      if (generation === this.viewGeneration) this.isPostersLoading = false;
     }
   }
 
   private async logout() {
-    unreadStore.reset();
-    await new LoginHealthService().clearLoginState();
+    this.unread.reset();
+    await this.clearSession();
     this.authed = false;
     this.schoolUsername = '';
     this.userInfo = null;

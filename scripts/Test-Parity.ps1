@@ -58,7 +58,21 @@ function Assert-ParitySummary {
   Write-Output ('Parity regression passed: ' + $lastSummary.Value)
 }
 
+function Assert-ParityCrashBaseline([string]$Before, [string]$After) {
+  if ($After.Contains('No crash logs found')) { return }
+  $recordPattern = 'Latest Crash Log File:\s*(\S+)'
+  $afterRecord = [regex]::Match($After, $recordPattern)
+  $beforeRecord = [regex]::Match($Before, $recordPattern)
+  if (!$afterRecord.Success -or !$beforeRecord.Success -or $afterRecord.Groups[1].Value -cne $beforeRecord.Groups[1].Value) {
+    throw 'A new crash record appeared during this run. See release-crash.log and baseline-crash.log.'
+  }
+  Write-Output ('No new crash record; pre-existing record retained: ' + $afterRecord.Groups[1].Value)
+}
+
 try {
+  if ($Device) {
+    Invoke-ParityStage 'baseline-crash' 'devecocli' @('log', '--device', $Device, '--bundle-name', $BundleName, '--crash')
+  }
   $runner = Get-Content -Raw 'entry/src/main/ets/debug/DebugRunner.ts'
   if ($runner -notmatch 'export const CURRENT_DEBUG_TARGET:\s*DebugTarget\s*=\s*DebugTarget\.NONE\s*;') {
     throw 'CURRENT_DEBUG_TARGET must be NONE before regression validation.'
@@ -101,8 +115,14 @@ try {
       }
       Invoke-ParityStage 'device-tests' $hdcPath @('-t', $Device, 'shell', 'aa', 'test', '-b', $BundleName, '-m', 'entry_test', '-s', 'unittest', 'OpenHarmonyTestRunner', '-s', 'timeout', '180000', '-w', '180')
       Assert-ParitySummary (Get-Content -Raw (Join-Path $evidencePath 'device-tests.log'))
+      $powerShellPath = (Get-Process -Id $PID).Path
+      Invoke-ParityStage 'device-guest-flows' $powerShellPath @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Test-ParityGuest.ps1'), '-DevEcoPath', $DevEcoPath, '-Device', $Device, '-BundleName', $BundleName, '-OutputDir', (Join-Path $evidencePath 'guest'))
     }
     Invoke-ParityStage 'release-build' 'devecocli' @('build', '--build-mode', 'release')
+    $releaseHap = Get-ChildItem 'entry/build/default/outputs/default' -Filter '*-signed.hap' | Select-Object -First 1
+    if (!$releaseHap) { throw 'Signed release HAP is missing' }
+    $powerShellPath = (Get-Process -Id $PID).Path
+    Invoke-ParityStage 'release-isolation' $powerShellPath @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Test-ReleaseIsolation.ps1'), '-Hap', $releaseHap.FullName)
     if ($Device) {
       $coldStart = Get-Date
       Invoke-ParityStage 'release-stop' $hdcPath @('-t', $Device, 'shell', 'aa', 'force-stop', $BundleName)
@@ -124,9 +144,9 @@ try {
       Invoke-ParityStage 'release-gallery' $powerShellPath @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Test-ParityGallery.ps1'), '-DevEcoPath', $DevEcoPath, '-Device', $Device, '-BundleName', $BundleName)
       Invoke-ParityStage 'release-theme' $powerShellPath @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Test-ParityTheme.ps1'), '-DevEcoPath', $DevEcoPath, '-Device', $Device, '-OutputDir', (Join-Path $evidencePath 'theme'), '-BundleName', $BundleName)
       Invoke-ParityStage 'release-crash' 'devecocli' @('log', '--device', $Device, '--bundle-name', $BundleName, '--crash')
-      if (!(Get-Content -Raw (Join-Path $evidencePath 'release-crash.log')).Contains('No crash logs found')) {
-        throw 'Crash records require review. See release-crash.log.'
-      }
+      $afterCrashes = Get-Content -Raw (Join-Path $evidencePath 'release-crash.log')
+      $beforeCrashes = Get-Content -Raw (Join-Path $evidencePath 'baseline-crash.log')
+      Assert-ParityCrashBaseline $beforeCrashes $afterCrashes
     }
   }
   $result.status = 'passed'

@@ -6,7 +6,7 @@ import web_webview from '@ohos.web.webview';
 import common from '@ohos.app.ability.common';
 import Want from '@ohos.app.ability.Want';
 import { Logger } from '../../utils/Logger';
-import { handleFileSelect, WebFileSelectorEvent } from './WebUtils';
+import { handleFileSelect } from './WebUtils';
 import {
   buildWebSessionInjectionScript,
   parseWebSessionSyncAction,
@@ -108,7 +108,7 @@ export struct WebPage {
     Stack({ alignContent: Alignment.Top }) {
       if (this.sessionReady) {
         Web({
-          src: this.initialUrl,
+          src: this.navigation.history ? '' : this.initialUrl,
           controller: this.controller,
         })
           .javaScriptAccess(true)
@@ -123,7 +123,7 @@ export struct WebPage {
             this.attached = true;
             if (this.navigation.history) {
               try { this.controller.restoreWebState(this.navigation.history); }
-              catch (_) { this.navigation.history = null; }
+              catch (_) { this.navigation.history = null; this.controller.loadUrl(this.initialUrl); }
             }
           })
           .onScroll((event) => {
@@ -160,7 +160,7 @@ export struct WebPage {
             if (!event) {
               return false;
             }
-            handleFileSelect((event as ESObject) as WebFileSelectorEvent);
+            handleFileSelect(event);
             return true;
           })
           .onProgressChange((event) => {

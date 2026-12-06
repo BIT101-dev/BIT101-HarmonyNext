@@ -9,6 +9,7 @@ import {
 } from './bit101LoginFlow';
 import { AuthFlowError, classifyAuthFailure, toAuthFlowError } from './AuthFailure';
 import { authenticationSession } from './AuthenticationSession';
+import { commitSessionWrites } from './SessionCommit';
 import { communityTokenExpiry, emptyCommunityRetryState } from './CommunitySessionPolicy';
 import {
   BitSsoLoginMode,
@@ -60,6 +61,7 @@ export interface LoginCoordinatorDeps {
     username: string,
     password: string,
     mode: BitSsoLoginMode,
+    isActive?: () => boolean,
   ): Promise<void>;
   syncUserCalendar(
     username: string,
@@ -177,16 +179,14 @@ class DefaultLoginCoordinatorDeps implements LoginCoordinatorDeps {
     const oldToken = await this.tokenStore.getToken();
     const oldUser = await this.tokenStore.getUserInfo<Object>();
     const oldRetry = await this.tokenStore.getCommunityRetryState(username);
-    try {
-      await this.tokenStore.replaceCommunitySession(username, result.fakeCookie, null, null);
-      const retry = emptyCommunityRetryState();
-      retry.identityRetryAt = identity ? Date.now() + 86400000 : oldRetry.identityRetryAt;
-      await this.tokenStore.saveCommunityRetryState(username, retry);
-    } catch (error) {
-      await this.tokenStore.replaceCommunitySession(oldUsername, oldCookie, oldToken, oldUser);
-      await this.tokenStore.saveCommunityRetryState(username, oldRetry);
-      throw error;
-    }
+    const retry = emptyCommunityRetryState();
+    retry.identityRetryAt = identity ? Date.now() + 86400000 : oldRetry.identityRetryAt;
+    await commitSessionWrites([
+      { apply: () => this.tokenStore.replaceCommunitySession(username, result.fakeCookie, null, null),
+        restore: () => this.tokenStore.replaceCommunitySession(oldUsername, oldCookie, oldToken, oldUser) },
+      { apply: () => this.tokenStore.saveCommunityRetryState(username, retry),
+        restore: () => this.tokenStore.saveCommunityRetryState(username, oldRetry) },
+    ], () => this.logger.error('Community login rollback failed'));
   }
 
   async commitSchoolSession(stage: LoginCoordinatorStage): Promise<void> {
@@ -198,20 +198,12 @@ class DefaultLoginCoordinatorDeps implements LoginCoordinatorDeps {
     const schoolStore = new SchoolCookieStore(stage.mode);
     const previousLexue = await lexueStore.loadCookieDump();
     const previousSchool = await schoolStore.loadCookieDump();
-    try {
-      await lexueStore.replaceCookieDump(stage.lexueCookieDump);
-      await schoolStore.replaceCookieDump(stage.lexueCookieDump);
-      await this.tokenStore.replaceSchoolSession(stage.username, stage.webvpnCookie, stage.mode);
-    } catch (error) {
-      try {
-        await lexueStore.replaceCookieDump(previousLexue);
-        await schoolStore.replaceCookieDump(previousSchool);
-        await this.tokenStore.replaceSchoolSession(previousTokens.username, previousTokens.webvpnCookie, previousMode, previousIdentity);
-      } catch (rollbackError) {
-        this.logger.error('School login rollback failed', rollbackError);
-      }
-      throw error;
-    }
+    await commitSessionWrites([
+      { apply: () => lexueStore.replaceCookieDump(stage.lexueCookieDump), restore: () => lexueStore.replaceCookieDump(previousLexue) },
+      { apply: () => schoolStore.replaceCookieDump(stage.lexueCookieDump), restore: () => schoolStore.replaceCookieDump(previousSchool) },
+      { apply: () => this.tokenStore.replaceSchoolSession(stage.username, stage.webvpnCookie, stage.mode),
+        restore: () => this.tokenStore.replaceSchoolSession(previousTokens.username, previousTokens.webvpnCookie, previousMode, previousIdentity) },
+    ], () => this.logger.error('School login rollback failed'));
   }
 
   async saveLexueSession(mode: BitSsoLoginMode, dump: CookieDump): Promise<void> {
@@ -222,8 +214,11 @@ class DefaultLoginCoordinatorDeps implements LoginCoordinatorDeps {
     username: string,
     password: string,
     mode: BitSsoLoginMode,
+    isActive?: () => boolean,
   ): Promise<void> {
-    await prepareFreeClassroomSession(username, password, mode, this.debug);
+    await prepareFreeClassroomSession(username, password, mode, this.debug, () => {
+      if (isActive && !isActive()) throw new AuthFlowError('interaction_cancelled', '校园会话已改变');
+    });
   }
 
   async syncUserCalendar(
@@ -296,15 +291,27 @@ export class LoginCoordinator {
     }
     const revision = authenticationSession.current();
     const attempt = ++this.attempt;
+    const path = params.path ?? 'school';
+    let schoolVersion = authenticationSession.domainVersion('school');
+    let communityVersion = authenticationSession.domainVersion('community');
     const assertActive = (): void => {
       authenticationSession.assertCurrent(revision);
+      const domain = path === 'school' ? 'school' : 'community';
+      if (authenticationSession.domainVersion(domain) !== (domain === 'school' ? schoolVersion : communityVersion)) {
+        throw new AuthFlowError('interaction_cancelled', '此登录已被新的会话替代');
+      }
       if (params.isActive && !params.isActive()) throw new AuthFlowError('interaction_cancelled', '已停止自动登录');
       if (attempt !== this.attempt) throw new AuthFlowError('interaction_cancelled', '已取消登录');
+    };
+    const assertCommunity = (): void => {
+      assertActive();
+      if (communityVersion !== authenticationSession.domainVersion('community')) {
+        throw new AuthFlowError('interaction_cancelled', '社区会话已更新');
+      }
     };
     const normalized: Bit101LoginFlowParams = { sid: username, password: params.password,
       captcha: params.captcha, passwordIsDigest: params.passwordIsDigest,
       isActive: () => { assertActive(); return true; } };
-    const path = params.path ?? 'school';
     if (params.passwordIsDigest && path !== 'community_password') {
       throw new AuthFlowError('interaction_required', '此登录方式需要原始密码');
     }
@@ -321,7 +328,9 @@ export class LoginCoordinator {
         await authenticationSession.commit(revision, async () => {
           assertActive();
           await this.deps.commitCommunitySession(username, bit101, path === 'community_identity');
+          communityVersion = authenticationSession.domainVersion('community');
           if (path === 'community_password' && params.onCommunityReady) await params.onCommunityReady();
+          assertActive();
         });
         return { ok: true, bit101Ok: true, schoolOk: false, mode: 'inner', sso: null, bit101, syncedCalendarCount: 0 };
       } catch (error) { throw toAuthFlowError(asError(error as Object)); }
@@ -345,6 +354,7 @@ export class LoginCoordinator {
       await authenticationSession.commit(revision, async () => {
         assertActive();
         await this.deps.commitSchoolSession(stage);
+        schoolVersion = authenticationSession.domainVersion('school');
       });
     } catch (error) { throw toAuthFlowError(asError(error as Object)); }
 
@@ -354,21 +364,26 @@ export class LoginCoordinator {
         assertActive();
         const onSchoolReady = params.onSchoolReady;
         if (onSchoolReady) await onSchoolReady();
+        assertActive();
       });
     }
     let bit101: Bit101LoginFlowResult | null = null;
     if (params.connectCommunity !== false) {
       try {
-        assertActive();
+        assertCommunity();
         bit101 = await this.deps.getCommunitySession(username);
+        assertCommunity();
         const reused = bit101 !== null;
-        if (!bit101) bit101 = await this.deps.loginBit101AndVerifyWebvpn(normalized);
-        assertActive();
+        if (!bit101) bit101 = await this.deps.loginBit101AndVerifyWebvpn({
+          ...normalized, isActive: () => { assertCommunity(); return true; },
+        });
+        assertCommunity();
         if (!bit101.ok || !bit101.fakeCookie) throw verificationFailure(bit101.webvpn);
         const connected = bit101;
         if (!reused) await authenticationSession.commit(revision, async () => {
-          assertActive();
+          assertCommunity();
           await this.deps.commitCommunitySession(username, connected);
+          communityVersion = authenticationSession.domainVersion('community');
         });
       } catch (error) {
         bit101 = null;
@@ -384,7 +399,9 @@ export class LoginCoordinator {
     try {
       await authenticationSession.commit(revision, async () => {
         assertActive();
-        await this.deps.prepareFreeClassroomSession(username, params.password, created.mode);
+        try { await this.deps.prepareFreeClassroomSession(username, params.password, created.mode,
+          () => { assertActive(); return true; }); }
+        finally { schoolVersion = authenticationSession.domainVersion('school'); }
       });
       teachingCenterOk = true;
     } catch (error) {
@@ -398,7 +415,8 @@ export class LoginCoordinator {
       await authenticationSession.commit(revision, async () => {
         assertActive();
         // Persist the upgraded Lexue session without replacing teaching-center cookies.
-        await this.deps.saveLexueSession(created.mode, created.sso.getCookieDump());
+        try { await this.deps.saveLexueSession(created.mode, created.sso.getCookieDump()); }
+        finally { schoolVersion = authenticationSession.domainVersion('school'); }
         lexueOk = true;
       });
       assertActive();

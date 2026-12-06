@@ -24,6 +24,7 @@ class FakeSso implements LoginCoordinatorSso {
   loginError: AuthFlowError | null = null;
   smsHandler: SmsCodeHandler | null = null;
   lexueError: Error | null = null;
+  loginBarrier: Promise<void> | null = null;
 
   async loginSchoolIdentity(username: string, password: string): Promise<void> {
     await this.loginToLexue(username, password);
@@ -36,6 +37,7 @@ class FakeSso implements LoginCoordinatorSso {
   }
 
   async loginToLexue(username: string, password: string): Promise<void> {
+    if (this.loginBarrier) await this.loginBarrier;
     this.calls.push('sso.loginToLexue:' + username + ':' + password);
     if (this.smsHandler) {
       const code = await this.smsHandler({ phone: '13800000000', maskedPhone: '138****0000', purpose: 'password_second_factor' });
@@ -71,6 +73,8 @@ class FakeDeps implements LoginCoordinatorDeps {
   calendarCommit: (() => Promise<number>) | null = null;
   loginDelayMs: number = 0;
   commitCount: number = 0;
+  versionCommits: boolean = false;
+  passwordBarrier: Promise<void> | null = null;
 
   async loginBit101AndVerifyWebvpn(params: Bit101LoginFlowParams): Promise<Bit101LoginFlowResult> {
     this.calls.push('bit101:' + params.sid + ':' + params.password + ':' + (params.captcha ?? ''));
@@ -105,14 +109,17 @@ class FakeDeps implements LoginCoordinatorDeps {
   async saveLexueSession(mode: BitSsoLoginMode, dump: CookieDump): Promise<void> {}
   async getCommunitySession(username: string): Promise<Bit101LoginFlowResult | null> { return null; }
   async loginCommunityPassword(params: Bit101LoginFlowParams): Promise<Bit101LoginFlowResult> {
+    if (this.passwordBarrier) await this.passwordBarrier;
     this.calls.push('password');
     return { ok: true, fakeCookie: 'password-cookie', webvpn: { ok: true, status: 200, body: '' } };
   }
   async commitSchoolSession(stage: LoginCoordinatorStage): Promise<void> {
+    if (this.versionCommits) authenticationSession.changed('school');
     this.commitCount += 1;
     this.calls.push('schoolCommit');
   }
   async commitCommunitySession(username: string, result: Bit101LoginFlowResult): Promise<void> {
+    if (this.versionCommits) authenticationSession.changed('community');
     this.calls.push('communityCommit');
   }
 
@@ -154,6 +161,28 @@ async function captureFailureKind(action: () => Promise<void>): Promise<AuthFail
 
 export default function loginCoordinatorTest() {
   describe('LoginCoordinator', () => {
+    for (const path of ['school', 'community_password']) {
+      it('rejects a delayed ' + path + ' login after another coordinator commits the same domain', 0, async () => {
+        const old = new FakeDeps();
+        const current = new FakeDeps();
+        current.versionCommits = true;
+        let release: () => void = () => {};
+        const barrier = new Promise<void>(resolve => { release = resolve; });
+        if (path === 'school') old.sso.loginBarrier = barrier; else old.passwordBarrier = barrier;
+        const pending = captureFailureKind(async () => {
+          await new LoginCoordinator(old).login({ sid: 'fixture', password: 'fixture',
+            path: path === 'school' ? 'school' : 'community_password', connectCommunity: false });
+        });
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        const result = await new LoginCoordinator(current).login({ sid: 'fixture', password: 'fixture',
+          path: path === 'school' ? 'school' : 'community_password', connectCommunity: false });
+        expect(result.ok).assertTrue();
+        release();
+        expect(await pending).assertEqual('interaction_cancelled');
+        expect(old.commitCount).assertEqual(0);
+        expect(old.calls.includes('communityCommit')).assertFalse();
+      });
+    }
     it('saves verified community credentials after password commit but never after identity login', 0, async () => {
       const deps = new FakeDeps();
       let callbacks = 0;

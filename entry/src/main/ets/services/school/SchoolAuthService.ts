@@ -104,6 +104,7 @@ export class SchoolAuthService {
   private readonly userAgent: string;
   private readonly jar: SimpleCookieJar;
   private readonly client: RcpSession;
+  private readonly injectedClient?: RcpSession;
   private readonly casClient: SchoolCasClient;
   private readonly smsCodeHandler?: SmsCodeHandler;
   private lastTgtUrl?: string;
@@ -112,7 +113,14 @@ export class SchoolAuthService {
 
   isIdentityVerified(): boolean { return this.identityVerified; }
 
+  async validateTeachingCenterSession(baseUrl: string, app: string = 'wdkbby', client?: RcpSession): Promise<void> {
+    const scoped = client ?? this.injectedClient ?? new ActiveSchoolClient({ baseUrl, cookieJar: this.jar,
+      timeoutMs: 15000, defaultHeaders: { 'User-Agent': this.userAgent } }, this.assertActive);
+    await prepareTeachingCenter(scoped, baseUrl, app, this.assertActive);
+  }
+
   constructor(options?: SchoolAuthServiceOptions) {
+    this.injectedClient = options?.client;
     this.assertActive = options?.assertActive ?? (() => {});
     this.debug = !!options?.debug;
     this.userAgent = options?.userAgent ?? DEFAULT_UA;
@@ -354,7 +362,7 @@ export class SchoolAuthService {
     if (mode === 'inner') await this.loginInnerTargetWithSession(target, 'jxzxehall');
     else await this.loginWebvpnTarget(target, 'jxzxehall');
     this.assertActive();
-    await prepareTeachingCenter(this.client, baseUrl, 'wdkbby', this.assertActive);
+    await this.validateTeachingCenterSession(baseUrl);
     this.assertActive();
     return this.jar.dump();
   }

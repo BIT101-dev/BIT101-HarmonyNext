@@ -14,14 +14,18 @@ export interface SemesterLoadResult {
   semester: SemesterSnapshot;
 }
 
+export interface SemesterCache {
+  loadSemester(id: string): Promise<SemesterSnapshot | null>;
+  saveSemester(value: SemesterSnapshot): Promise<void>;
+}
 export class SemesterRepository {
   private readonly repo: TimetableRepository;
-  private readonly store: SemesterStore;
+  private readonly store: SemesterCache;
   private readonly deps: ToInstancesDeps;
 
-  constructor(repo: TimetableRepository, filesCtx: FilesCtx, deps: ToInstancesDeps) {
+  constructor(repo: TimetableRepository, filesCtx: FilesCtx, deps: ToInstancesDeps, store?: SemesterCache) {
     this.repo = repo;
-    this.store = new SemesterStore(filesCtx);
+    this.store = store ?? new SemesterStore(filesCtx);
     this.deps = deps;
   }
 

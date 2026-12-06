@@ -46,6 +46,20 @@ const REQUEST: UpdateUserInfoRequest = {
 
 export default function userProfileTest() {
   describe('User profile repository', () => {
+    it('rejects failed, empty and malformed profile reads before returning display data', 0, async () => {
+      const http = new FakeUserProfileHttpClient();
+      const repository = new UserRepository({ httpClient: http, tokenStore: new FakeUserProfileTokenStore('fixture') });
+      for (const value of ['', '{}', '{"user":{"id":1}}']) {
+        http.response = { status: 200, headers: {}, text: value };
+        let rejected = false;
+        try { await repository.getUserInfo(); } catch (_) { rejected = true; }
+        expect(rejected).assertTrue();
+      }
+      http.response = { status: 503, headers: {}, text: '{}' };
+      let failed = false;
+      try { await repository.getUserInfo(); } catch (_) { failed = true; }
+      expect(failed).assertTrue();
+    });
     it('puts all profile fields with fake-cookie and accepts an empty 2xx response', 0, async () => {
       const http = new FakeUserProfileHttpClient();
       const options: UserRepositoryOptions = {

@@ -12,8 +12,9 @@ export async function prepareFreeClassroomSession(
   password: string,
   mode: SchoolLoginMode,
   debug: boolean = false,
+  assertActive: () => void = () => {},
 ): Promise<void> {
-  const auth = new SchoolAuthService({ debug });
+  const auth = new SchoolAuthService({ debug, assertActive });
   // Reuse the authenticated school/CAS session created by the main login.
   // Android keeps one cookie jar across target bootstrap; a fresh jar here
   // causes a second TGT request (often rejected with HTTP 403).
@@ -35,6 +36,9 @@ export async function prepareFreeClassroomSession(
       }
     })();
   const store = new SchoolCookieStore(mode);
+  const baseUrl = mode === 'inner' ? JXZXEHALLAPP_INNER_BASE : JXZXEHALLAPP_WEBVPN_BASE;
+  await auth.validateTeachingCenterSession(baseUrl, 'kxjasbyMobile');
+  assertActive();
   await store.saveCookieDump(auth.getCookieDump());
   logger.info('prepared free classroom session mode =', mode, 'effectiveUrl =', target.effectiveUrl);
 }

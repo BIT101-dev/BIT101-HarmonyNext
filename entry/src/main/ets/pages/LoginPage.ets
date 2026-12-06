@@ -10,6 +10,7 @@ import { applyLoginCredentialChoice } from '../services/auth/LoginCredentialPoli
 import { drainAuthenticationRefresh } from '../core/network/AuthRetryHook';
 import { pauseAutomaticLoginForManualAuthentication } from '../services/auth/AutomaticLogin';
 import { common } from '@kit.AbilityKit';
+import { LengthMetrics } from '@kit.ArkUI';
 
 interface RedirectParams {
   redirect?: string
@@ -18,7 +19,7 @@ interface RedirectParams {
 
 @Entry
 @Component
-struct LoginPage {
+export struct LoginPage {
   private logger = new Logger('LoginPage');
   @State sid: string = ''        // 学号
   @State password: string = ''   // 明文密码
@@ -31,11 +32,22 @@ struct LoginPage {
   @State loginPath: LoginPath = 'school';
   @State schoolReady: boolean = false;
   @State credentialChoiceFailed: boolean = false;
-  private loginCoordinator = new LoginCoordinator()
+  loginCoordinator: LoginCoordinator = new LoginCoordinator();
+  chooseCredentials: (community: boolean, enabled: boolean, username: string, password: string) => Promise<void> =
+    async (community, enabled, username, password) => {
+      const context = this.getUIContext().getHostContext() as common.Context;
+      if (community) await applyCommunityCredentialChoice(createCommunityCredentialStore(context), enabled, username, password);
+      else await applyLoginCredentialChoice(createSecureCredentialStore(context), enabled, { username, password });
+    };
+  onSchoolCommitted: (username: string) => void = username => { AppStorage.setOrCreate('current_username', username); };
+  onEnter?: () => Promise<void>;
 
-  aboutToDisappear(): void { this.loginCoordinator.cancel(); }
+  private pageActive: boolean = false;
+  aboutToAppear(): void { this.pageActive = true; }
+  aboutToDisappear(): void { this.pageActive = false; this.loginCoordinator.cancel(); }
 
   private async enterApp(): Promise<void> {
+    if (this.onEnter) { await this.onEnter(); return; }
     const p = uiGetParams(this.getUIContext()) as RedirectParams;
     await uiReplaceUrl(this.getUIContext(), {
       url: p?.redirect || 'pages/Index', params: p?.redirectParams,
@@ -44,6 +56,7 @@ struct LoginPage {
 
   private async enterCampus(): Promise<void> {
     this.loginCoordinator.cancel();
+    if (this.onEnter) { await this.onEnter(); return; }
     await uiReplaceUrl(this.getUIContext(), { url: 'pages/Index' });
   }
 
@@ -59,30 +72,29 @@ struct LoginPage {
     try {
       pauseAutomaticLoginForManualAuthentication(true);
       await drainAuthenticationRefresh();
+      if (!this.pageActive) return;
       const result = await this.loginCoordinator.login({
         sid: username,
         password,
+        isActive: () => this.pageActive,
         path: this.loginPath,
         captcha: this.webvpnImageCaptcha,
         onSchoolReady: async () => {
           try {
-            await applyLoginCredentialChoice(createSecureCredentialStore(this.getUIContext().getHostContext() as common.Context),
-              this.saveCredentials, { username, password });
+            await this.chooseCredentials(false, this.saveCredentials, username, password);
           } catch (_) {
             this.credentialChoiceFailed = true;
           }
           this.schoolReady = true;
           this.msg = this.credentialChoiceFailed
             ? '校园登录成功，但安全凭据保存或清除失败，请重试' : '校园登录成功，正在连接 BIT101…';
-          AppStorage.setOrCreate('current_username', username);
+          this.onSchoolCommitted(username);
           this.password = '';
         },
         onCommunityReady: async () => {
           if (this.loginPath !== 'community_password') return;
           try {
-            await applyCommunityCredentialChoice(
-              createCommunityCredentialStore(this.getUIContext().getHostContext() as common.Context),
-              this.saveCommunityCredentials, username, password);
+            await this.chooseCredentials(true, this.saveCommunityCredentials, username, password);
           } catch (_) {
             this.credentialChoiceFailed = true;
             this.msg = 'BIT101 登录成功，但安全凭据保存或清除失败，请重试';
@@ -90,6 +102,7 @@ struct LoginPage {
         },
       });
 
+      if (!this.pageActive) return;
       if (result.ok) {
         this.password = '';
         if (this.credentialChoiceFailed) return;
@@ -111,6 +124,7 @@ struct LoginPage {
       this.msg = `登录失败：BIT101=${bit101Text}，School=${schoolText}`
 
     } catch (e) {
+      if (!this.pageActive) return;
       const error: Error = e instanceof Error ? e : new Error(String(e));
       const kind: AuthFailureKind = classifyAuthFailure(error);
       this.msg = this.messageForFailure(kind);
@@ -146,13 +160,20 @@ struct LoginPage {
   }
 
   build() {
+    Scroll() {
+      this.LoginForm()
+    }.height('100%').width('100%').align(Alignment.Top)
+  }
+
+  @Builder LoginForm() {
     Column({ space: 12 }) {
       SmsChallengeDialogHost()
 
       Text('登录 BIT101')
         .fontSize(22).fontWeight(FontWeight.Bold).margin({ bottom: 8 })
 
-      Row({ space: 6 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center,
+        space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
         Button('校园账号').enabled(!this.busy && this.loginPath !== 'school')
           .onClick(() => { this.loginPath = 'school'; this.msg = ''; this.schoolReady = false; })
         Button('BIT101 统一认证').enabled(!this.busy && this.loginPath !== 'community_identity')
@@ -165,10 +186,12 @@ struct LoginPage {
         .fontSize(12).fontColor($r('sys.color.ohos_id_color_text_secondary'))
 
       TextInput({ placeholder: '学号', text: this.sid })
+        .id('login-sid')
         .enabled(!this.busy)
         .onChange(v => this.sid = v)
 
       TextInput({ placeholder: this.loginPath === 'community_password' ? 'BIT101 密码' : '统一身份认证密码', text: this.password })
+        .id('login-password')
         .enabled(!this.busy)
         .type(InputType.Password)
         .onChange(v => this.password = v)
@@ -198,13 +221,14 @@ struct LoginPage {
       }
       Row({ space: 8 }) {
         Button(this.busy ? '处理中…' : '登录')
+          .id('login-submit')
           .type(ButtonType.Capsule)
           .enabled(!this.busy && !!this.sid && !!this.password)
           .onClick(() => this.onLogin())
       }
 
       if (this.schoolReady) {
-        Button('进入校园').onClick(() => this.enterCampus())
+        Button('进入校园').id('login-campus').onClick(() => this.enterCampus())
       }
       if (this.msg) {
         Text(this.msg)

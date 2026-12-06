@@ -1,7 +1,7 @@
 // File: entry/src/main/ets/services/Bit101Auth.ts
 // HarmonyOS NEXT (ArkTS) — BIT101 login (minimal & stable)
 import { Logger } from '../utils/Logger';
-import http from '@ohos.net.http';
+import { requestText } from '../core/network/textTransport';
 
 // 显式导入 UMD 模块；兼容 default / CryptoJS / 直接顶层导出 / 全局挂载
 import * as CryptoJSPkg from '../vendor/crypto-js-4.2.0.js';
@@ -107,49 +107,44 @@ export class Bit101Client {
     const url = this.baseUrl + '/user/webvpn_verify_init';
     logger.debug('initVerify request', { url, sid: redact(sid, 4, 2), timeoutMs });
 
-    const client = http.createHttp();
-    try {
-      const res = await client.request(url, {
-        method: http.RequestMethod.POST,
-        header: this.JSON_HEADERS,
-        extraData: JSON.stringify({ sid }),
-        connectTimeout: timeoutMs,
-        readTimeout: timeoutMs
-      });
+    const res = await requestText(url, {
+      method: 'POST',
+      header: this.JSON_HEADERS,
+      extraData: JSON.stringify({ sid }),
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs
+    });
 
-      const code: number = res.responseCode;
-      const text: string = (res.result as string) || '';
-      const headers: any = res.header || {};
+    const code: number = res.responseCode;
+    const text: string = (res.result as string) || '';
+    const headers: any = res.header || {};
 
-      logger.debug('initVerify FULL BODY:', text);
-      logger.debug('initVerify HEADERS:', headers);
+    logger.debug('initVerify FULL BODY:', text);
+    logger.debug('initVerify HEADERS:', headers);
 
-      if (code < 200 || code >= 300) throw new Error('initVerify HTTP ' + code + ': ' + text);
+    if (code < 200 || code >= 300) throw new Error('initVerify HTTP ' + code + ': ' + text);
 
-      let data: any;
-      try { data = JSON.parse(text); } catch { throw new Error('initVerify: response is not valid JSON'); }
+    let data: any;
+    try { data = JSON.parse(text); } catch { throw new Error('initVerify: response is not valid JSON'); }
 
-      const salt: string = data && data.salt ? String(data.salt) : '';
-      const execution: string = data && data.execution ? String(data.execution) : '';
-      const captcha: string = (data && data.captcha !== undefined && data.captcha !== null) ? String(data.captcha) : '';
-      let cookieStr: string = data && data.cookie ? String(data.cookie) : '';
+    const salt: string = data && data.salt ? String(data.salt) : '';
+    const execution: string = data && data.execution ? String(data.execution) : '';
+    const captcha: string = (data && data.captcha !== undefined && data.captcha !== null) ? String(data.captcha) : '';
+    let cookieStr: string = data && data.cookie ? String(data.cookie) : '';
 
-      // Fallback to Set-Cookie if body.cookie missing
-      const setCookieAny: any = headers['Set-Cookie'] ? headers['Set-Cookie'] : headers['set-cookie'];
-      logger.debug('initVerify Set-Cookie:', setCookieAny || '(none)');
-      if (!cookieStr && setCookieAny) {
-        if (Array.isArray(setCookieAny)) cookieStr = setCookieAny.join('; ');
-        else cookieStr = String(setCookieAny);
-      }
-
-      if (!salt || !execution || !cookieStr) {
-        throw new Error('initVerify: missing required fields (salt/execution/cookie)');
-      }
-
-      return { captcha, cookie: cookieStr, salt, execution };
-    } finally {
-      client.destroy();
+    // Fallback to Set-Cookie if body.cookie missing
+    const setCookieAny: any = headers['Set-Cookie'] ? headers['Set-Cookie'] : headers['set-cookie'];
+    logger.debug('initVerify Set-Cookie:', setCookieAny || '(none)');
+    if (!cookieStr && setCookieAny) {
+      if (Array.isArray(setCookieAny)) cookieStr = setCookieAny.join('; ');
+      else cookieStr = String(setCookieAny);
     }
+
+    if (!salt || !execution || !cookieStr) {
+      throw new Error('initVerify: missing required fields (salt/execution/cookie)');
+    }
+
+    return { captcha, cookie: cookieStr, salt, execution };
   }
 
   // Step 2: /user/webvpn_verify
@@ -175,45 +170,40 @@ export class Bit101Client {
       timeoutMs
     });
 
-    const client = http.createHttp();
-    try {
-      const headers: Record<string, string> = { ...this.JSON_HEADERS, Cookie: payload.cookie };
+    const headers: Record<string, string> = { ...this.JSON_HEADERS, Cookie: payload.cookie };
 
-      const bodyObj: any = {
-        sid: payload.sid,
-        salt: payload.salt,
-        password: payload.password,
-        execution: payload.execution,
-        cookie: payload.cookie,
-        captcha: payload.captcha
-      };
+    const bodyObj: any = {
+      sid: payload.sid,
+      salt: payload.salt,
+      password: payload.password,
+      execution: payload.execution,
+      cookie: payload.cookie,
+      captcha: payload.captcha
+    };
 
-      const res = await client.request(url, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(bodyObj),
-        connectTimeout: timeoutMs,
-        readTimeout: timeoutMs
-      });
+    const res = await requestText(url, {
+      method: 'POST',
+      header: headers,
+      extraData: JSON.stringify(bodyObj),
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs
+    });
 
-      const code: number = res.responseCode;
-      const raw: string = (res.result as string) || '';
-      const respHeaders: any = res.header || {};
-      logger.debug('verify FULL BODY:', raw);
-      logger.debug('verify HEADERS:', respHeaders);
+    const code: number = res.responseCode;
+    const raw: string = (res.result as string) || '';
+    const respHeaders: any = res.header || {};
+    logger.debug('verify FULL BODY:', raw);
+    logger.debug('verify HEADERS:', respHeaders);
 
-      let parsed: any = raw;
-      try { parsed = JSON.parse(raw); } catch {}
+    let parsed: any = raw;
+    try { parsed = JSON.parse(raw); } catch {}
 
-      const scAny: any = respHeaders['Set-Cookie'] ? respHeaders['Set-Cookie'] : respHeaders['set-cookie'];
-      let setCookieStr = '';
-      if (Array.isArray(scAny)) setCookieStr = scAny.join('; ');
-      else if (scAny) setCookieStr = String(scAny);
+    const scAny: any = respHeaders['Set-Cookie'] ? respHeaders['Set-Cookie'] : respHeaders['set-cookie'];
+    let setCookieStr = '';
+    if (Array.isArray(scAny)) setCookieStr = scAny.join('; ');
+    else if (scAny) setCookieStr = String(scAny);
 
-      return { ok: code >= 200 && code < 300, code, body: parsed, setCookie: setCookieStr || undefined };
-    } finally {
-      client.destroy();
-    }
+    return { ok: code >= 200 && code < 300, code, body: parsed, setCookie: setCookieStr || undefined };
   }
 
   // High-level: full flow

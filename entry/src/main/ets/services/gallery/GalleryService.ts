@@ -1,8 +1,9 @@
 // entry/src/main/ets/services/gallery/GalleryService.ts
 import { Logger } from '../../utils/Logger';
 import { bit101Session, RCP_BASE_URL } from '../../core/network/bit101Session';
+import RcpSession from '../../core/network/rcpSession';
 import { Poster, GalleryUser, GalleryImage, PosterDetail, PosterClaim, PosterPostRequest } from './GalleryModels';
-import http from '@ohos.net.http';
+import { requestText } from '../../core/network/textTransport';
 import fs from '@ohos.file.fs';
 // ✅ [修改] 引入 TokenStore 类
 import { TokenStore } from '../storage/tokenStore';
@@ -28,17 +29,17 @@ export interface UpdatePosterReq {
   plugins: string; // 和安卓一样默认 "[]"
 }
 
-class GalleryService {
+export class GalleryService {
   private logger = new Logger('GalleryService');
   private apiPath = '/posters';
   // ✅ [新增] 实例化 TokenStore，用于获取 fake-cookie
-  private tokenStore = new TokenStore();
+  constructor(private tokenStore: TokenStore = new TokenStore(), private uploadOrigin: string = RCP_BASE_URL,
+    private http: RcpSession = bit101Session) {}
 
   // ✅ [真实] 上传图片接口
   // 使用原生 http + fs 实现 Multipart 上传，确保能获取服务器响应 Body
   async uploadImage(context: Object, uri: string): Promise<string | null> {
     let fileFd: number | null = null;
-    let httpRequest: http.HttpRequest | null = null;
     try {
       this.logger.debug('Starting upload:', uri);
 
@@ -47,7 +48,7 @@ class GalleryService {
       fileFd = file.fd;
       const stat = fs.statSync(file.fd);
       const buffer = new ArrayBuffer(stat.size);
-      fs.readSync(file.fd, buffer);
+      if (!stat.size || fs.readSync(file.fd, buffer) !== stat.size) throw new Error('图片读取不完整');
 
       // 2. 构造 Multipart 参数
       const boundary = '----Bit101HarmonyOSBoundary' + Date.now();
@@ -79,8 +80,7 @@ class GalleryService {
       const fakeCookie = await this.tokenStore.getFakeCookie();
 
       // 4. 发送请求
-      const uploadUrl = `${RCP_BASE_URL}/upload/image`;
-      httpRequest = http.createHttp();
+      const uploadUrl = this.uploadOrigin + '/upload/image';
 
       const headerObj: Record<string, string> = {
         'Content-Type': `multipart/form-data; boundary=${boundary}`
@@ -90,8 +90,8 @@ class GalleryService {
         headerObj['fake-cookie'] = fakeCookie;
       }
 
-      const resp = await httpRequest.request(uploadUrl, {
-        method: http.RequestMethod.POST,
+      const resp = await requestText(uploadUrl, {
+        method: 'POST',
         header: headerObj,
         extraData: payload.buffer
       });
@@ -115,13 +115,6 @@ class GalleryService {
       this.logger.error('Upload exception', e);
       return null;
     } finally {
-      if (httpRequest !== null) {
-        try {
-          httpRequest.destroy();
-        } catch (e) {
-          this.logger.warn('Upload request destroy failed', e);
-        }
-      }
       if (fileFd !== null) {
         try { fs.closeSync(fileFd); } catch (e) {}
       }
@@ -131,7 +124,7 @@ class GalleryService {
   async deletePosterById(id: number): Promise<boolean> {
     const path = `/posters/${id}`;
 
-    const res = await bit101Session.fetch('DELETE', path);
+    const res = await this.http.fetch('DELETE', path);
 
     if (res.statusCode === 200) {
       return true;
@@ -173,7 +166,7 @@ class GalleryService {
 
       this.logger.debug('Requesting page', page, 'mode:', mode, 'params:', queryParams);
 
-      const resp = await bit101Session.get(this.apiPath, { query: queryParams });
+      const resp = await this.http.get(this.apiPath, { query: queryParams });
 
       if (resp.statusCode !== 200 || !resp.bodyText) {
         return [];
@@ -198,7 +191,7 @@ class GalleryService {
 
   async getPosterById(id: number): Promise<PosterDetail | null> {
     try {
-      const resp = await bit101Session.get(`${this.apiPath}/${id}`, {});
+      const resp = await this.http.get(`${this.apiPath}/${id}`, {});
 
       if (resp.statusCode !== 200 || !resp.bodyText) {
         this.logger.warn('getPosterById failed status=', resp.statusCode, 'id=', id);
@@ -234,7 +227,7 @@ class GalleryService {
 
   async getClaims(): Promise<PosterClaim[]> {
     try {
-      const resp = await bit101Session.get(`${this.apiPath}/claims`);
+      const resp = await this.http.get(`${this.apiPath}/claims`);
       if (resp.statusCode === 200 && resp.bodyText) {
         const json = JSON.parse(resp.bodyText);
         const list = Array.isArray(json) ? json : (json.data || []);
@@ -252,7 +245,7 @@ class GalleryService {
   async postPoster(req: PosterPostRequest): Promise<boolean> {
     try {
       this.logger.debug('Sending request body:', req);
-      const resp = await bit101Session.post(this.apiPath, req as unknown as Record<string, unknown>);
+      const resp = await this.http.post(this.apiPath, req as unknown as Record<string, unknown>);
       if (resp.statusCode === 200) {
         return true;
       } else {
@@ -273,8 +266,8 @@ class GalleryService {
       this.logger.error('[updatePoster] JSON.stringify error', e);
     }
 
-    const res = await bit101Session.fetch('PUT', `/posters/${id}`, {
-      body: req
+    const res = await this.http.fetch('PUT', `/posters/${id}`, {
+      body: req as unknown as Record<string, unknown>
     });
 
     this.logger.info('[updatePoster] status=' + res.statusCode);

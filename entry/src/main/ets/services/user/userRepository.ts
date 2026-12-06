@@ -92,15 +92,18 @@ export class UserRepository {
       headers,
     });
 
-    if (typeof res.data === 'object' && res.data) {
-      return res.data as UserInfoResponse;
-    }
-    try {
-      const obj = JSON.parse(res.text);
-      return (obj?.data ?? obj) as UserInfoResponse;
-    } catch {
+    if (res.status < 200 || res.status >= 300) throw new ApiError('获取用户信息失败', res.status, res.text);
+    const payload: Object = res.data ?? JSON.parse(res.text);
+    const envelope = payload as { data?: UserInfoResponse };
+    const value = envelope?.data ?? payload as UserInfoResponse;
+    if (!value || !value.user || !Number.isSafeInteger(value.user.id) ||
+      typeof value.user.nickname !== 'string' || typeof value.user.motto !== 'string' ||
+      !value.user.avatar || typeof value.user.avatar.mid !== 'string' || typeof value.user.avatar.url !== 'string' ||
+      !Number.isSafeInteger(value.follower_num) || value.follower_num < 0 ||
+      !Number.isSafeInteger(value.following_num) || value.following_num < 0 || typeof value.own !== 'boolean') {
       throw new Error('获取用户信息：返回格式异常');
     }
+    return value;
   }
 
   /** Update the current user's profile. The API intentionally returns an empty 2xx body. */

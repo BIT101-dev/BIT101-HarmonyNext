@@ -114,7 +114,7 @@ export struct UpdateChecker {
 }
 
 @CustomDialog
-struct UpdateDialog {
+export struct UpdateDialog {
   controller: CustomDialogController;
   @Prop latest: VersionInfo | null = null;
   @Prop forced: boolean = false;

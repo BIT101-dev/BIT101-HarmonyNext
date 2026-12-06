@@ -14,6 +14,7 @@ import teachingCenterRecoveryTest from '../../../test/TeachingCenterRecovery.tes
 import teachingCenterScopeTest from '../../../test/TeachingCenterScope.test';
 import teachingCenterTest from '../../../test/TeachingCenter.test';
 import communityRequestTest from '../../../test/CommunityRequest.test';
+import schoolUpgradeTest from '../../../test/SchoolUpgrade.test';
 import abilityTest from './Ability.test';
 import messageTest from '../../../test/Message.test';
 import followListTest from '../../../test/FollowList.test';
@@ -53,6 +54,7 @@ export default function testsuite() {
   mapDiskTest();
   mapSettingsTest();
   communityRequestTest();
+  schoolUpgradeTest();
   loginCoordinatorTest();
   bit101LoginFlowTest();
   smsChallengeCoordinatorTest();

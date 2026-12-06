@@ -16,6 +16,11 @@ export struct CommentInputDialog {
 
   title: string = '发表评论';
   onSend: (text: string, isAnonymous: boolean, imageMids: string[]) => void = () => {};
+  pickImages: (max: number) => Promise<string[]> = async max => {
+    return (await new photoAccessHelper.PhotoViewPicker().select({
+      MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE, maxSelectNumber: max })).photoUris;
+  };
+  uploadImage: (uri: string) => Promise<string | null> = uri => galleryService.uploadImage(this.context, uri);
 
   @State text: string = '';
   @State isAnonymous: boolean = false;
@@ -37,11 +42,10 @@ export struct CommentInputDialog {
         return;
       }
 
-      const photoViewPicker = new photoAccessHelper.PhotoViewPicker();
-      const photoSelectResult = await photoViewPicker.select(photoSelectOptions);
+      const photoUris = await this.pickImages(photoSelectOptions.maxSelectNumber);
 
-      if (photoSelectResult && photoSelectResult.photoUris.length > 0) {
-        const newItems: ImageUploadItem[] = photoSelectResult.photoUris.map((uri: string): ImageUploadItem => {
+      if (photoUris.length > 0) {
+        const newItems: ImageUploadItem[] = photoUris.map((uri: string): ImageUploadItem => {
           return {
             uploadId: Date.now().toString() + Math.random().toString(),
             uri: uri,
@@ -55,7 +59,7 @@ export struct CommentInputDialog {
 
         // 异步上传
         newItems.forEach(async (item) => {
-          const mid = await galleryService.uploadImage(this.context, item.uri);
+          const mid = await this.uploadImage(item.uri);
 
           const index = this.images.findIndex(current => current.uploadId === item.uploadId);
           if (index !== -1) {
@@ -98,6 +102,7 @@ export struct CommentInputDialog {
 
       // 2. 输入框
       TextArea({ text: this.text, placeholder: '友善的评论是交流的起点...' })
+        .id('comment-text')
         .width('100%').height(100).backgroundColor($r('sys.color.ohos_id_color_sub_background')).borderRadius(8)
         .onChange((value: string) => { this.text = value; })
 
@@ -125,6 +130,8 @@ export struct CommentInputDialog {
 
         // 图片按钮
         Image($r('app.media.ic_image'))
+          .id('comment-pick-image')
+          .accessibilityText('添加评论图片')
           .width(24).height(24)
           .fillColor($r('sys.color.ohos_id_color_text_secondary'))
           .margin({ left: 16 })
@@ -135,6 +142,7 @@ export struct CommentInputDialog {
         Blank()
 
         Button('发送')
+          .id('comment-send')
           .type(ButtonType.Capsule)
           .backgroundColor(commentSendError(this.text, this.images).length > 0 ? $r('sys.color.ohos_id_color_list_separator') : $r('sys.color.ohos_id_color_primary'))
           .fontColor(commentSendError(this.text, this.images).length > 0 ? $r('sys.color.ohos_id_color_text_tertiary') : Color.White)

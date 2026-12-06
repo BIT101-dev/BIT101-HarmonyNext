@@ -1,11 +1,10 @@
 import web_webview from '@ohos.web.webview';
 import { webBackward } from '../components/web/WebNavigationModel';
 import { Logger } from '../utils/Logger';
-import { isAuthedBit101 } from '../services/auth/authGuard';
 // 引入 PageEnum 用于和设置页数据对接
 import { PageShowOnNav } from './PageEnum';
 import { defaultPageSettings, migratePageSettings, navigationTabIndex, resolveStartupTab } from '../services/settings/PageSettingsModel';
-import { uiGetParams, uiPushUrl } from '../utils/uiContextBridge';
+import { uiGetParams } from '../utils/uiContextBridge';
 
 import ScheduleShellPage from './ScheduleShellPage';
 import MapPage from './MapPage';
@@ -51,31 +50,24 @@ struct Index {
     if (this.openScheduleRequest > 0) {
       this.onScheduleRequested();
     } else {
-      this.goto(resolveStartupTab(this.homePage, tabParam) as TabKey, false);
+      this.goto(resolveStartupTab(this.homePage, tabParam) as TabKey);
     }
   }
 
   private onScheduleRequested(): void {
     if (this.openScheduleRequest <= 0) return;
-    this.goto(TabKey.Schedule, false);
+    this.goto(TabKey.Schedule);
     this.openScheduleRequest = 0;
   }
 
   private onNavigationChanged(): void {
     if (this.storageHidden.some(page => navigationTabIndex(page) === this.current)) {
-      this.goto(resolveStartupTab(this.homePage) as TabKey, false);
+      this.goto(resolveStartupTab(this.homePage) as TabKey);
     }
   }
 
   // 切换逻辑 (保持原样)
-  private async goto(tab: TabKey, checkAuth: boolean = true) {
-    // 权限检查
-    const needAuth = (tab === TabKey.Schedule || tab === TabKey.Forum || tab === TabKey.Post);
-    if (checkAuth && needAuth && !(await isAuthedBit101())) {
-      await uiPushUrl(this.getUIContext(), { url: 'pages/LoginPage', params: { redirect: 'pages/Index' } });
-      return;
-    }
-
+  private goto(tab: TabKey): void {
     // 激活对应的懒加载标志位
     if (tab === TabKey.Map) this.isMapLoaded = true;
     if (tab === TabKey.Forum) this.isForumLoaded = true;

@@ -1,5 +1,6 @@
 import { UnreadCounts, emptyUnread } from './MessageModels';
 import { MessageSource, MessageRepository } from './MessageRepository';
+import { observeCommunitySession } from '../auth/CommunitySessionEvents';
 
 export interface UnreadSnapshot { total: number; counts: UnreadCounts; error: string; }
 export class UnreadStore {
@@ -20,6 +21,7 @@ export class UnreadStore {
     const generation = ++this.generation;
     try {
       const total = await this.source.getUnreadTotal();
+      if (generation !== this.generation) return;
       const counts = await this.source.getUnreadCounts();
       if (generation !== this.generation) return;
       this.state = { total, counts, error: '' };
@@ -31,3 +33,4 @@ export class UnreadStore {
   }
 }
 export const unreadStore = new UnreadStore(new MessageRepository());
+observeCommunitySession(() => unreadStore.reset());

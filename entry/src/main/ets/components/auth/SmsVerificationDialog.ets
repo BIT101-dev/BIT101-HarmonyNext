@@ -109,6 +109,7 @@ export struct SmsVerificationDialog {
         .width('100%')
 
       TextInput({ text: this.code, placeholder: '短信验证码' })
+        .id('sms-code')
         .type(InputType.Number)
         .maxLength(8)
         .height(48)
@@ -123,12 +124,13 @@ export struct SmsVerificationDialog {
       if (this.validationMessage) {
         Text(this.validationMessage)
           .fontSize(13)
-          .fontColor('#EF4444')
+          .fontColor($r('sys.color.ohos_id_color_warning'))
           .width('100%')
       }
 
       Row({ space: 8 }) {
         Button('取消', { type: ButtonType.Normal })
+          .id('sms-cancel')
           .layoutWeight(1)
           .backgroundColor(Color.Transparent)
           .fontColor($r('sys.color.ohos_id_color_text_primary'))
@@ -138,6 +140,7 @@ export struct SmsVerificationDialog {
           })
 
         Button('确认', { type: ButtonType.Normal })
+          .id('sms-confirm')
           .layoutWeight(1)
           .borderRadius(8)
           .onClick((): void => this.submit())

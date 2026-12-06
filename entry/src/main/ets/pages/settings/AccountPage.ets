@@ -1,6 +1,9 @@
 import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { TokenStore } from '../../services/storage/tokenStore';
+import { authenticationSession } from '../../services/auth/AuthenticationSession';
+import { AuthFlowError } from '../../services/auth/AuthFailure';
+import { observeCommunitySession } from '../../services/auth/CommunitySessionEvents';
 import { GalleryUser } from '../../services/gallery/GalleryModels';
 import { UserInfoResponse, UserRepository } from '../../services/user/userRepository';
 import type { UpdateUserInfoRequest } from '../../services/user/UserModels';
@@ -24,7 +27,7 @@ import {
 
 @Entry
 @Component
-struct AccountPage {
+export struct AccountPage {
   // --- 状态管理 ---
   @State ifLogin: boolean = false;
   @State communityConnected: boolean = false;
@@ -36,17 +39,32 @@ struct AccountPage {
   @State loginStatusText: string = '未登录';
   @State checkingLogin: boolean = false;
   @State updatingUserInfo: boolean = false;
-  @StorageProp('current_username') currentUsername: string = '';
 
   // 用户数据
   @State user: GalleryUser | null = null;
   @State userMotto: string = "";
   @State sid: string = "";
   private avatarMid: string | null = null;
-  private readonly loginHealthService: LoginHealthService = new LoginHealthService();
-  private readonly tokenStore: TokenStore = new TokenStore();
-  private readonly userRepository: UserRepository = new UserRepository();
+  loginHealthService: LoginHealthService = new LoginHealthService();
+  tokenStore: TokenStore = new TokenStore();
+  userRepository: UserRepository = new UserRepository();
+  uploadAvatar: (context: UIContext, uri: string) => Promise<string | null> = (context, uri) => galleryService.uploadImage(context, uri);
+  pickAvatar: () => Promise<string[]> = async () => {
+    const picker = new photoAccessHelper.PhotoViewPicker();
+    return (await picker.select({ MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE, maxSelectNumber: 1 })).photoUris;
+  };
   private readonly logger: Logger = new Logger('AccountPage');
+  private active: boolean = false;
+  private generation: number = 0;
+  private stopCommunity: () => void = () => {};
+  private profileGuard(): () => void {
+    const check = authenticationSession.communityGuard();
+    const generation = this.generation;
+    return () => {
+      check();
+      if (!this.active || generation !== this.generation) throw new AuthFlowError('interaction_cancelled', '页面状态已改变');
+    };
+  }
 
   // --- 弹窗控制器 ---
   nicknameDialogController: CustomDialogController = new CustomDialogController({
@@ -203,8 +221,11 @@ struct AccountPage {
   // --- ViewBuilders & Logic ---
 
   aboutToAppear() {
+    this.active = true;
+    this.stopCommunity = observeCommunitySession(() => { this.loadLocalLoginSnapshot(); });
     this.loadLocalLoginSnapshot();
   }
+  aboutToDisappear(): void { this.active = false; this.generation++; this.stopCommunity(); }
 
   @Builder
   AvatarView() {
@@ -222,10 +243,13 @@ struct AccountPage {
   }
 
   private async loadLocalLoginSnapshot(): Promise<void> {
+    const generation = ++this.generation;
+    const check = authenticationSession.communityGuard();
     try {
-      const snapshot = await this.tokenStore.dumpSnapshot();
-      const hasBit101Session: boolean = !!snapshot.bit101_fake_cookie;
+      const hasBit101Session = await this.tokenStore.isLoggedInBit101();
       const verified = await this.tokenStore.isSchoolIdentityVerified();
+      check();
+      if (!this.active || generation !== this.generation) return;
       this.communityConnected = hasBit101Session;
       this.schoolStatusText = verified ? '已验证' : '未验证';
       this.communityStatusText = hasBit101Session ? '已保存，待检查' : '未连接';
@@ -236,6 +260,8 @@ struct AccountPage {
       this.loginStatusText = this.ifLogin ? '已登录' : '未登录';
       const userInfo = await this.tokenStore.getUserInfo<AccountDisplayUserInfo>();
       const persistedUsername: string = await this.tokenStore.getCommunityUsername() ?? '';
+      check();
+      if (!this.active || generation !== this.generation) return;
       const displayModel: AccountDisplayModel = buildAccountDisplayModel('', userInfo, persistedUsername);
       this.sid = displayModel.sid;
       this.user = displayModel.user;
@@ -245,12 +271,7 @@ struct AccountPage {
         await this.loadRemoteCurrentUser();
       }
     } catch (error) {
-      this.ifLogin = false;
-      this.loginStatusText = '未登录';
-      this.sid = '';
-      this.user = null;
-      this.userMotto = '';
-      this.avatarMid = null;
+      if (this.active && generation === this.generation) this.loginStatusText = '状态未知';
     }
   }
 
@@ -263,8 +284,10 @@ struct AccountPage {
   }
 
   private async fetchAndApplyRemoteCurrentUser(): Promise<void> {
+    const assertActive = this.profileGuard();
     const response: UserInfoResponse = await this.userRepository.getUserInfo('0');
-    const displayModel: AccountDisplayModel = buildAccountDisplayModelFromCurrentUser(this.currentUsername, response);
+    assertActive();
+    const displayModel: AccountDisplayModel = buildAccountDisplayModelFromCurrentUser(this.sid, response);
     this.user = displayModel.user;
     this.userMotto = displayModel.motto;
     this.avatarMid = response.user.avatar.mid;
@@ -278,10 +301,11 @@ struct AccountPage {
       motto: response.user.motto,
       sid: this.sid,
     };
-    await this.tokenStore.saveUserInfo(storedUserInfo);
+    await authenticationSession.serialize(async () => { assertActive(); await this.tokenStore.saveUserInfo(storedUserInfo); });
   }
 
-  private async saveConfirmedProfile(request: UpdateUserInfoRequest): Promise<void> {
+  private async saveConfirmedProfile(request: UpdateUserInfoRequest, assertActive: () => void): Promise<void> {
+    assertActive();
     const currentUser: GalleryUser | null = this.user;
     if (!currentUser) {
       throw new Error('当前用户资料不可用');
@@ -305,7 +329,7 @@ struct AccountPage {
       motto: request.motto,
       sid: this.sid,
     };
-    await this.tokenStore.saveUserInfo(storedUserInfo);
+    await authenticationSession.serialize(async () => { assertActive(); await this.tokenStore.saveUserInfo(storedUserInfo); });
   }
 
   private async updateProfile(
@@ -319,10 +343,11 @@ struct AccountPage {
     }
 
     this.updatingUserInfo = true;
+    const assertActive = this.profileGuard();
     try {
       let nextAvatarMid: string;
       if (avatarUri !== null) {
-        const uploadedMid: string | null = await galleryService.uploadImage(this.getUIContext(), avatarUri);
+        const uploadedMid = await this.uploadAvatar(this.getUIContext(), avatarUri);
         if (uploadedMid === null || uploadedMid.length === 0) {
           throw new Error('头像上传失败');
         }
@@ -344,12 +369,14 @@ struct AccountPage {
         avatar_mid: nextAvatarMid,
       };
 
+      assertActive();
       await this.userRepository.updateUserInfo(request);
+      assertActive();
       try {
         await this.fetchAndApplyRemoteCurrentUser();
       } catch (refreshError) {
         this.logger.warn('资料已更新，但刷新远端资料失败', refreshError);
-        await this.saveConfirmedProfile(request);
+        await this.saveConfirmedProfile(request, assertActive);
       }
       uiShowToast(this.getUIContext(), { message: successMessage });
     } catch (error) {
@@ -421,15 +448,11 @@ struct AccountPage {
 
   async handlePickAvatar(): Promise<void> {
     try {
-      const photoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
-      photoSelectOptions.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
-      photoSelectOptions.maxSelectNumber = 1;
-
-      const photoViewPicker = new photoAccessHelper.PhotoViewPicker();
-      const photoSelectResult: photoAccessHelper.PhotoSelectResult = await photoViewPicker.select(photoSelectOptions);
-
-      if (photoSelectResult.photoUris.length > 0) {
-        const uri: string = photoSelectResult.photoUris[0];
+      const assertActive = this.profileGuard();
+      const files = await this.pickAvatar();
+      assertActive();
+      if (files.length > 0) {
+        const uri = files[0];
         await this.updateProfile(null, null, uri, '头像更新成功');
       }
     } catch (err) {

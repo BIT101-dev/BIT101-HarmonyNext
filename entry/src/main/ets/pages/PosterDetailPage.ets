@@ -1,4 +1,5 @@
-import { getGallerySettingsStore } from '../services/storage/GallerySettingsStore';
+import photoAccessHelper from '@ohos.file.photoAccessHelper';
+import { getGallerySettingsStore, GallerySettingsStore } from '../services/storage/GallerySettingsStore';
 import { filterComments } from '../services/gallery/GalleryFilter';
 import { FilteredPager, FilteredPageSnapshot } from '../services/gallery/FilteredPager';
 // entry/src/main/ets/pages/PosterDetailPage.ets
@@ -6,10 +7,10 @@ import router from '@ohos.router';
 import promptAction from '@ohos.promptAction';
 import curves from '@ohos.curves';
 import { PosterDetail, GalleryImage, Comment, GalleryUser } from '../services/gallery/GalleryModels';
-import { galleryService } from '../services/gallery/GalleryService';
+import { galleryService, GalleryService } from '../services/gallery/GalleryService';
 import { TimeUtils } from '../utils/TimeUtils';
 import { RCP_BASE_URL } from '../core/network/bit101Session';
-import { PostCommentReq, reactionService } from '../services/gallery/ReactionService';
+import { PostCommentReq, reactionService, ReactionService } from '../services/gallery/ReactionService';
 import { AvatarWithVerified } from '../components/gallery/AvatarWithVerified';
 import { UserNameWithIdentity } from '../components/gallery/UserNameWithIdentity';
 import { LinkableText } from '../components/gallery/LinkableText';
@@ -31,7 +32,15 @@ interface ReplyContext {
 
 @Entry
 @Component
-struct PosterDetailPage {
+export struct PosterDetailPage {
+  gallery: GalleryService = galleryService;
+  reactions: ReactionService = reactionService;
+  settings: GallerySettingsStore = getGallerySettingsStore();
+  initialPostId: number = 0;
+  pickImages: (max: number) => Promise<string[]> = async max => {
+    return (await new photoAccessHelper.PhotoViewPicker().select({
+      MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE, maxSelectNumber: max })).photoUris;
+  };
   private logger = new Logger('PosterDetailPage');
   @State commentsOrder: string = 'new'; // 'new' | 'old' | 'like'
   @State showCommentsOrderDialog: boolean = false;
@@ -44,10 +53,10 @@ struct PosterDetailPage {
   @State commentsError: string = '';
   private unsubscribeSettings: (() => void) | null = null;
   private commentsPager: FilteredPager<Comment> = new FilteredPager<Comment>(
-    (page: number) => reactionService.getCommentsForPoster(this.postId, this.commentsOrder, page),
-    (items: Comment[]) => filterComments(items, getGallerySettingsStore().snapshot()),
+    (page: number) => this.reactions.getCommentsForPoster(this.postId, this.commentsOrder, page),
+    (items: Comment[]) => filterComments(items, this.settings.snapshot()),
     (item: Comment) => item.id, (state: FilteredPageSnapshot<Comment>) => {
-      this.comments = filterComments(state.items, getGallerySettingsStore().snapshot()); this.commentsLoading = state.loading;
+      this.comments = filterComments(state.items, this.settings.snapshot()); this.commentsLoading = state.loading;
       this.commentsHasMore = state.hasMore; this.commentsError = state.error;
     });
   @State commentMoreActionTarget: Comment | null = null;
@@ -69,6 +78,8 @@ struct PosterDetailPage {
   private dialogController: CustomDialogController = new CustomDialogController({
     builder: CommentInputDialog({
       title: this.getDialogTitle(),
+      pickImages: max => this.pickImages(max),
+      uploadImage: (uri: string) => this.gallery.uploadImage(this.getUIContext(), uri),
       onSend: (text, anon, mids) => this.handleSendComment(text, anon, mids)
     }),
     alignment: DialogAlignment.Bottom,
@@ -93,7 +104,7 @@ struct PosterDetailPage {
     this.showToast('正在删除帖子...');
 
     try {
-      const ok = await galleryService.deletePosterById(this.poster.id);
+      const ok = await this.gallery.deletePosterById(this.poster.id);
       if (ok) {
         this.showToast('帖子删除成功了！');
         try {
@@ -228,7 +239,7 @@ struct PosterDetailPage {
 
   private async deleteComment(target: Comment): Promise<void> {
     const id = target.id;
-    const ok = await reactionService.deleteComment(id);
+    const ok = await this.reactions.deleteComment(id);
     if (ok) {
       this.comments = this.removeCommentFromList(this.comments, id);
       this.commentsPager.replaceItems(this.comments);
@@ -257,7 +268,7 @@ struct PosterDetailPage {
     const toastMsg = this.poster.like ? '点赞中...' : '取消点赞中...';
     this.showToast(toastMsg);
 
-    const res = await reactionService.likePoster(this.poster.id);
+    const res = await this.reactions.likePoster(this.poster.id);
 
     if (res) {
       // 以服务器结果为准，和 Android 一致
@@ -309,7 +320,7 @@ struct PosterDetailPage {
 
     this.showToast(oldLike ? '取消点赞中...' : '点赞中...');
 
-    const res = await reactionService.likeComment(id);
+    const res = await this.reactions.likeComment(id);
 
     if (res) {
       this.updateCommentLikeInList(this.comments, id, res.like, res.likeNum);
@@ -332,13 +343,13 @@ struct PosterDetailPage {
   }
 
   aboutToAppear(): void {
-    this.unsubscribeSettings = getGallerySettingsStore().subscribe(() => {
-      this.comments = filterComments(this.comments, getGallerySettingsStore().snapshot());
+    this.unsubscribeSettings = this.settings.subscribe(() => {
+      this.comments = filterComments(this.comments, this.settings.snapshot());
       this.showSubCommentSheet = false;
       this.loadComments();
     });
     const params = uiGetParams(this.getUIContext()) as Record<string, Object>;
-    const idParam = params?.['id'];
+    const idParam = this.initialPostId || params?.['id'];
 
     if (idParam !== undefined) {
       this.postId = Number(idParam);
@@ -377,7 +388,7 @@ struct PosterDetailPage {
 
   private async loadPoster(): Promise<void> {
     this.loading = true;
-    const detail = await galleryService.getPosterById(this.postId);
+    const detail = await this.gallery.getPosterById(this.postId);
     if (detail) {
       this.poster = detail;
     }
@@ -458,7 +469,7 @@ struct PosterDetailPage {
     }
 
     this.showToast('发送中...');
-    const newComment = await reactionService.postComment(req);
+    const newComment = await this.reactions.postComment(req);
 
     if (newComment) {
       this.showToast('评论成功！');

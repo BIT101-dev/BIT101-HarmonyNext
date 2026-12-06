@@ -24,6 +24,10 @@ export class FilteredPager<T> {
   snapshot(): FilteredPageSnapshot<T> {
     return { items: this.state.items.slice(), loading: this.state.loading, hasMore: this.state.hasMore, error: this.state.error };
   }
+  observe(changed: (state: FilteredPageSnapshot<T>) => void): void {
+    this.changed = changed;
+    this.changed(this.snapshot());
+  }
   replaceItems(items: T[]): void {
     this.state.items = items.slice();
   }

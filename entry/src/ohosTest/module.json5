@@ -2,10 +2,71 @@
   "module": {
     "name": "entry_test",
     "type": "feature",
+    "pages": "$profile:fixture_pages",
+    "abilities": [
+      {
+        "name": "ParityFixtureAbility",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "srcEntry": "./ets/ParityFixtureAbility.ets",
+        "exported": true
+      },
+      {
+        "name": "FixtureLinkReceiver",
+        "srcEntry": "./ets/FixtureLinkReceiver.ets",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        "skills": [
+          {
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "entities": [
+              "entity.system.browsable"
+            ],
+            "uris": [
+              {
+                "scheme": "https",
+                "host": "bit101-fixture.invalid"
+              },
+              {
+                "scheme": "http",
+                "host": "127.0.0.1",
+                "port": "19742",
+                "path": "sample.txt"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "WidgetFixtureAbility",
+        "srcEntry": "./ets/WidgetFixtureAbility.ets",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true
+      }
+    ],
     "deviceTypes": [
       "phone"
     ],
     "deliveryWithInstall": true,
-    "installationFree": false
+    "installationFree": false,
+    "extensionAbilities": [
+      {
+        "name": "FixtureFormAbility",
+        "srcEntry": "./ets/FixtureFormAbility.ets",
+        "type": "form",
+        "label": "$string:EntryFormAbility_label",
+        "description": "$string:EntryFormAbility_desc",
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:fixture_form"
+          }
+        ]
+      }
+    ]
   }
 }

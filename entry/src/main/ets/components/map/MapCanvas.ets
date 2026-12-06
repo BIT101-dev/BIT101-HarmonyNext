@@ -1,6 +1,6 @@
 import { normalizeMapViewport, normalizeMapZoom, mapViewportScript } from '../../services/map/MapSettingsModel';
 import { getTileCache } from '../../services/map/TileCachePlatform';
-import { tileKey } from '../../services/map/TileCacheService';
+import { tileKey, TileCacheService } from '../../services/map/TileCacheService';
 // entry/src/main/ets/components/map/MapCanvas.ets
 import web_webview from '@ohos.web.webview';
 import { common } from '@kit.AbilityKit';
@@ -22,6 +22,7 @@ interface MapState {
 @Component
 export struct MapCanvas {
   controller: web_webview.WebviewController = new web_webview.WebviewController();
+  tileCache?: TileCacheService;
   private logger = new Logger('MapCanvas');
 
   // 自动从存储中读取上次的位置
@@ -126,7 +127,7 @@ export struct MapCanvas {
           if (!event || event.request.getRequestMethod() !== 'GET' || !tileKey(event.request.getRequestUrl())) return null;
           const response = new WebResourceResponse();
           response.setResponseIsReady(false);
-          getTileCache(this.context).get(event.request.getRequestUrl()).then((data: ArrayBuffer) => {
+          (this.tileCache ?? getTileCache(this.context)).get(event.request.getRequestUrl()).then((data: ArrayBuffer) => {
             response.setResponseData(data);
             response.setResponseMimeType('image/png');
             response.setResponseCode(200); response.setReasonMessage('OK');

@@ -1,13 +1,15 @@
 import { Message, MessageType, MESSAGE_TYPES, MESSAGE_LABELS, badgeText, messageTarget, messageAction } from '../services/message/MessageModels';
-import { MessageRepository } from '../services/message/MessageRepository';
+import { MessageRepository, MessageSource } from '../services/message/MessageRepository';
 import { MessageListModel, MessageListSnapshot, emptyMessages } from '../services/message/MessageListModel';
-import { unreadStore, UnreadSnapshot } from '../services/message/UnreadStore';
+import { unreadStore, UnreadSnapshot, UnreadStore } from '../services/message/UnreadStore';
 import { uiBack, uiPushUrl, uiReplaceUrl, uiShowToast } from '../utils/uiContextBridge';
 interface MessageRouteParams { id?: number; uid?: number; }
 
 @Entry
 @Component
-struct MessagePage {
+export struct MessagePage {
+  source: MessageSource = new MessageRepository();
+  counters: UnreadStore = unreadStore;
   @State selected: number = 0;
   @State lists: MessageListSnapshot[] = [emptyMessages(), emptyMessages(), emptyMessages(), emptyMessages()];
   @State unread: UnreadSnapshot = unreadStore.snapshot();
@@ -18,14 +20,13 @@ struct MessagePage {
 
   aboutToAppear(): void {
     this.active = true;
-    this.stopObserving = unreadStore.observe((state: UnreadSnapshot) => { this.unread = state; });
-    const repository = new MessageRepository();
-    this.models = MESSAGE_TYPES.map((type: MessageType, index: number) => new MessageListModel(repository, type,
+    this.stopObserving = this.counters.observe((state: UnreadSnapshot) => { this.unread = state; });
+    this.models = MESSAGE_TYPES.map((type: MessageType, index: number) => new MessageListModel(this.source, type,
       (state: MessageListSnapshot) => {
         this.lists[index] = state;
         if (state.requiresLogin) this.gotoLogin();
-      }, () => { unreadStore.refresh(); }));
-    unreadStore.refresh();
+      }, () => { this.counters.refresh(); }));
+    this.counters.refresh();
     this.models[0].ensureLoaded();
   }
   aboutToDisappear(): void {
@@ -101,11 +102,11 @@ struct MessagePage {
         Button('返回').onClick(() => { uiBack(this.getUIContext()); })
         Text('消息').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
           .fontColor($r('sys.color.ohos_id_color_text_primary'))
-        Button('刷新').onClick(() => { this.models[this.selected]?.refresh(); unreadStore.refresh(); })
+        Button('刷新').onClick(() => { this.models[this.selected]?.refresh(); this.counters.refresh(); })
       }.width('100%').height(56).padding({ left: 12, right: 12 })
       if (this.unread.error) {
         Text(this.unread.error).fontSize(12).padding(8).width('100%')
-          .fontColor($r('sys.color.ohos_id_color_warning')).onClick(() => { unreadStore.refresh(); })
+          .fontColor($r('sys.color.ohos_id_color_warning')).onClick(() => { this.counters.refresh(); })
       }
       Tabs({ index: this.selected }) {
         ForEach(MESSAGE_TYPES, (type: MessageType, index: number) => {
