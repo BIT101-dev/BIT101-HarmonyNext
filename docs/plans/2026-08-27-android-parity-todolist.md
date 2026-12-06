@@ -818,6 +818,8 @@ ScheduleSync 保存成功后若卡片发布失败，保留已提交课程/考试
 
 **真实校园业务验收（2026-12-06，Task 4/13/14）**
 
+- [x] 校内模拟器用指定账号已有的校园会话执行课表页完整同步，再冷启动读回。`COURSE_SCHEDULE_SYNC` 在进程 3426 保存 2026-2027-1 学期的 5 条课程、0 条考试，学期首日为 2026-08-31。`COURSE_SCHEDULE_READBACK` 在进程 4109 从主快照读回相同版本、学期、首日和条数，游客视图为空。两次 HiLog 汇总均为 `passed=1 failed=0`，分别耗时 1353 ms 和 106 ms。
+
 - [x] 校内模拟器通过真实教务数据验收空教室查询及“隐藏占用”。`SCHOOL_BUSINESS_LIVE` 通过页面模型展开良乡校区文萃楼 B，查到 11 间教室，其中 7 间当天有占用。以当天第一节 08:00 核对，筛选保留 8 间，教室名单与第一节无占用的记录逐间一致。11:02 的 HiLog 汇总为 `passed=1 failed=0 duration=7054ms`。
 
 - [x] 在 BIT101_Parity_API19 模拟器用指定账号执行 `SCHOOL_BUSINESS_LIVE`。经 LoginCoordinator 校园独立登录、乐学日历同步，再向教学中心查询本学期、课程和考试。12 月 6 日 10:44 的 HiLog 记录为 `mode inner school true lexue true calendar events 0 teaching center true`，学期 2026-2027-1、课程记录 5 条、考试记录 0 条。`SUMMARY target=SCHOOL_BUSINESS_LIVE total=1 passed=1 failed=0 duration=5727ms`。
