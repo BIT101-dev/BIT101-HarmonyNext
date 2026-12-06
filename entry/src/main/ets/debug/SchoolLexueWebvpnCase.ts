@@ -22,26 +22,25 @@ export class SchoolLexueWebvpnCase extends DebugCase {
       this.fail('Missing TEST_USERNAME / TEST_PASSWORD in debug-credentials.json');
     }
 
-    const auth = new SchoolAuthService({ debug: true });
+    const auth = new SchoolAuthService({ debug: false });
 
     try {
-      const portalResult = await auth.loginWebvpnPortal(TEST_USERNAME, TEST_PASSWORD);
-      this.logInfo('portal result =', portalResult);
+      await auth.loginWebvpnPortal(TEST_USERNAME, TEST_PASSWORD);
+      this.logInfo('WebVPN portal authenticated');
 
-      const lexueResult = await auth.loginWebvpnTarget(
+      await auth.loginWebvpnTarget(
         WEBVPN_EXPORT_URL,
         'lexue',
         TEST_USERNAME,
         TEST_PASSWORD,
       );
-      this.logInfo('lexue result =', lexueResult);
+      this.logInfo('Lexue target reached');
       const dump = auth.getCookieDump();
-      this.logInfo('cookie names =', dump.map((c) => c.name));
 
       const jar = new SimpleCookieJar();
       jar.restoreFromDump(dump);
       const client = new RcpSession({
-        debug: true,
+        debug: false,
         timeoutMs: 15000,
         defaultHeaders: {
           'User-Agent':
@@ -65,14 +64,11 @@ export class SchoolLexueWebvpnCase extends DebugCase {
       );
       this.logInfo('export verify =', {
         statusCode: exportResp.statusCode,
-        effectiveUrl: String(exportResp.effectiveUrl ?? ''),
         exportUsable,
         hasMoodleSession,
-        sesskey,
+        hasSesskey: sesskey.length > 0,
       });
       if (!exportUsable) {
-        const preview = (exportResp.bodyText ?? '').replace(/\s+/g, ' ').slice(0, 300);
-        this.logInfo('export preview =', preview);
         this.fail('WebVPN Lexue export page should be usable after login');
       }
     } catch (e) {

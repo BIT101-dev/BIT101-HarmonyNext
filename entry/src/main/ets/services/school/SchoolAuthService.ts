@@ -12,7 +12,7 @@ import type { SchoolLoginMode, SchoolLoginResult } from './SchoolAuthTypes';
 import type { SchoolSessionState } from './SchoolSessionState';
 import type { SmsCodeHandler } from '../auth/SmsChallengeCoordinator';
 import { loginSchoolSsoPassword } from './SchoolSmsProtocol';
-import { assertVerifiedSchoolIdentity } from './SchoolIdentityPolicy';
+import { assertVerifiedSchoolIdentity, hasActiveSchoolCasCookie } from './SchoolIdentityPolicy';
 
 const logger = new Logger('SchoolAuthService');
 const WEBVPN_PORTAL_ENTRY = 'https://webvpn.bit.edu.cn/login?cas_login=true';
@@ -371,10 +371,7 @@ export class SchoolAuthService {
     let st: string;
     // Reuse the authenticated CAS session first. Requesting a second TGT
     // can return 403 even though the original login is valid.
-    const hasSsoCookie = this.jar.dump().some((cookie) =>
-      (cookie.domain.replace(/^\./, "") === "sso.bit.edu.cn" || cookie.domain.replace(/^\./, "") === "bit.edu.cn") &&
-        ["TGC", "CASTGC"].includes(cookie.name) && cookie.value.length > 0 && (!cookie.expires || cookie.expires > Date.now()),
-    );
+    const hasSsoCookie = hasActiveSchoolCasCookie(this.jar.dump());
     if (hasSsoCookie) {
       try {
         st = await this.getServiceTicketFromSsoSession(targetService);

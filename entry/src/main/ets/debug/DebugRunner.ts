@@ -15,6 +15,7 @@ import { SchoolLexueWebvpnCase } from './SchoolLexueWebvpnCase';
 import { TimetableWebvpnCase } from './TimetableWebvpnCase';
 import { WebvpnLexueRestoreCase } from './WebvpnLexueRestoreCase';
 import { SchoolNetworkProbeCase } from './SchoolNetworkProbeCase';
+import { SchoolBusinessLiveCase } from './SchoolBusinessLiveCase';
 import { LexueDdlExtractionCase } from './LexueDdlExtractionCase';
 import { FreeClassroomCase } from './FreeClassroomCase';
 import { CourseScheduleSettingsCase } from './CourseScheduleSettingsCase';
@@ -55,6 +56,7 @@ export enum DebugTarget {
   TIMETABLE_WEBVPN = 'TIMETABLE_WEBVPN',
   WEBVPN_LEXUE_RESTORE = 'WEBVPN_LEXUE_RESTORE',
   SCHOOL_NETWORK_PROBE = 'SCHOOL_NETWORK_PROBE',
+  SCHOOL_BUSINESS_LIVE = 'SCHOOL_BUSINESS_LIVE',
   LEXUE_DDL_EXTRACTION = 'LEXUE_DDL_EXTRACTION',
   FREE_CLASSROOM = 'FREE_CLASSROOM',
   COURSE_SCHEDULE_SETTINGS = 'COURSE_SCHEDULE_SETTINGS',
@@ -87,6 +89,7 @@ const DEBUG_CASES: DebugCaseEntry[] = [
   { target: DebugTarget.TIMETABLE_WEBVPN, create: () => new TimetableWebvpnCase() },
   { target: DebugTarget.WEBVPN_LEXUE_RESTORE, create: () => new WebvpnLexueRestoreCase() },
   { target: DebugTarget.SCHOOL_NETWORK_PROBE, create: () => new SchoolNetworkProbeCase() },
+  { target: DebugTarget.SCHOOL_BUSINESS_LIVE, create: () => new SchoolBusinessLiveCase() },
   { target: DebugTarget.LEXUE_DDL_EXTRACTION, create: () => new LexueDdlExtractionCase() },
   { target: DebugTarget.FREE_CLASSROOM, create: () => new FreeClassroomCase() },
   { target: DebugTarget.COURSE_SCHEDULE_SETTINGS, create: () => new CourseScheduleSettingsCase() },

@@ -20,6 +20,7 @@ There are two major auth domains in this app:
 - `School auth`: one school identity system with two access modes, not two separate business systems.
   - `inner`: direct campus-network SSO access.
   - `webvpn`: off-campus access via WebVPN.
+  - `webvpn.bit.edu.cn` is unreachable on the BIT campus network. Run `inner` integration cases on campus. To test `webvpn`, connect the device or emulator host to an off-campus network that can reach the portal.
 
 `LoginPage.ets` currently orchestrates both domains. `AuthRepository` handles BIT101 login and WebVPN verification. `BitSsoAuto` + `BitSsoSession` handle school-side SSO / Lexue session establishment and auto-select `inner` vs `webvpn`.
 

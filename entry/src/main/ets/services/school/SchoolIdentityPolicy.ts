@@ -13,11 +13,15 @@ export function hasVerifiedSchoolIdentity(response: RcpResponseData, cookies: Co
     expectedCallback.startsWith('https://webvpn.bit.edu.cn/') &&
     callback.split('?')[0] === expectedCallback.split('?')[0] &&
     /[?&]ticket=ST-[A-Za-z0-9_-]+(?:&|$)/.test(callback)) return true;
+  return hasActiveSchoolCasCookie(cookies, now);
+}
+
+export function hasActiveSchoolCasCookie(cookies: CookieDump, now: number = Date.now()): boolean {
   return cookies.some(cookie => {
     const rawDomain = cookie.domain.toLowerCase();
     const domain = rawDomain.startsWith('.') ? rawDomain.slice(1) : rawDomain;
     return (domain === 'sso.bit.edu.cn' || domain === 'bit.edu.cn') &&
-      (cookie.name === 'TGC' || cookie.name === 'CASTGC') && cookie.value.length > 0 &&
+      ['TGC', 'CASTGC', 'SOURCEID_TGC'].includes(cookie.name) && cookie.value.length > 0 &&
       (cookie.expires === undefined || cookie.expires > now);
   });
 }

@@ -63,6 +63,12 @@ export default function schoolSmsProtocolTest() {
         path: '/', secure: true, httpOnly: true }];
       expect(hasVerifiedSchoolIdentity(response, [])).assertFalse();
       expect(hasVerifiedSchoolIdentity(response, cookies)).assertTrue();
+      cookies[0].name = 'SOURCEID_TGC';
+      response.statusCode = 302;
+      expect(hasVerifiedSchoolIdentity(response, cookies)).assertTrue();
+      cookies[0].expires = 100;
+      expect(hasVerifiedSchoolIdentity(response, cookies, 101)).assertFalse();
+      cookies[0].expires = undefined;
       cookies[0].name = 'JSESSIONID';
       expect(hasVerifiedSchoolIdentity(response, cookies)).assertFalse();
       cookies[0].name = 'TGC';
