@@ -1,4 +1,6 @@
 import { CredentialCase } from './CredentialCase';
+import { AccountAcceptanceCase } from './AccountAcceptanceCase';
+import { AccountSmsCase } from './AccountSmsCase';
 // entry/src/main/ets/debug/DebugRunner.ts
 import { BitSsoLexueCase } from './BitSsoLexueCase';
 import { BitSsoSessionCase } from './BitSsoSessionCase';
@@ -39,6 +41,9 @@ import {
 const logger = new DebugLog('DebugRunner');
 
 export enum DebugTarget {
+  ACCOUNT_ACCEPTANCE = 'ACCOUNT_ACCEPTANCE',
+  ACCOUNT_READBACK = 'ACCOUNT_READBACK',
+  ACCOUNT_SMS = 'ACCOUNT_SMS',
   CREDENTIAL = 'CREDENTIAL',
   NONE = 'NONE',
   ALL = 'ALL',
@@ -75,6 +80,9 @@ interface DebugCaseEntry {
 }
 
 const DEBUG_CASES: DebugCaseEntry[] = [
+  { target: DebugTarget.ACCOUNT_ACCEPTANCE, create: () => new AccountAcceptanceCase() },
+  { target: DebugTarget.ACCOUNT_READBACK, create: () => new AccountAcceptanceCase(true) },
+  { target: DebugTarget.ACCOUNT_SMS, create: () => new AccountSmsCase() },
   { target: DebugTarget.CREDENTIAL, create: () => new CredentialCase() },
   { target: DebugTarget.BIT_SSO_LEXUE, create: () => new BitSsoLexueCase() },
   { target: DebugTarget.BIT_SSO_SESSION, create: () => new BitSsoSessionCase() },

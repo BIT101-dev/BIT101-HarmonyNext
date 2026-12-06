@@ -239,7 +239,8 @@ export default function credentialTest() {
       expect(fixture.state.identityRetryAt).assertEqual(950000 + 86400000);
       fixture.state = emptyCommunityRetryState();
       fixture.token = '';
-      fixture.failure = new AuthFlowError('invalid_credentials', 'rejected', new ApiError('HTTP 401', 401) as Error);
+      fixture.failure = new AuthFlowError('invalid_credentials', 'rejected', new ApiError('HTTP 500', 500,
+        '{"msg":"用户名或密码错误Orz"}') as Error);
       expect(await recovery.refresh()).assertNull();
       expect(fixture.state.needsLogin).assertTrue();
       expect(credentials.clears).assertEqual(0);

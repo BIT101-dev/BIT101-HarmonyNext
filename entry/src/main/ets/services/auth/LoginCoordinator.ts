@@ -249,7 +249,9 @@ export class LoginCoordinator {
 
   constructor(deps?: LoginCoordinatorDeps, allowInteractive: boolean = true) {
     this.deps = deps ?? new DefaultLoginCoordinatorDeps(
-      new AuthRepository(),
+      new AuthRepository({ smsCodeHandler: globalSmsChallengeCoordinator.createHandler({
+        allowInteractive, timeoutMs: 120000,
+      }) }),
       new TokenStore(),
       false,
       globalSmsChallengeCoordinator.createHandler({

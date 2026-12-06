@@ -206,7 +206,8 @@ export default function schoolSmsProtocolTest() {
       const rejected: RcpResponseData = {
         statusCode: 401,
         headers: {},
-        bodyText: '<form id="normalLoginForm"><span id="login-page-flowkey">flow</span></form>',
+        bodyText: '<form id="normalLoginForm"><span id="login-page-flowkey">flow</span>' +
+          '<input name="captcha_payload"><span>用户名或密码错误</span></form>',
         effectiveUrl: 'https://sso.bit.edu.cn/cas/login',
       };
       const client = new FakeSchoolSmsClient([loginPage, rejected]);

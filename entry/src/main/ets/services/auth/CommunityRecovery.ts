@@ -86,7 +86,8 @@ export class CommunityRecovery {
           if (identity && ['invalid_credentials', 'captcha_required', 'sms_required', 'interaction_required'].includes(error.kind)) {
             reserved.needsLogin = true;
           }
-          if (!identity && error.status !== undefined && [400, 401, 403].includes(error.status)) reserved.needsLogin = true;
+          if (!identity && (error.kind === 'invalid_credentials' ||
+            (error.status !== undefined && [400, 401, 403].includes(error.status)))) reserved.needsLogin = true;
           if (error.retryAfter) {
             if (identity) reserved.identityRetryAt = communityRetryAt(this.now(), reserved.identityAttempts, true, error.retryAfter);
             else reserved.passwordRetryAt = communityRetryAt(this.now(), reserved.passwordAttempts, false, error.retryAfter);

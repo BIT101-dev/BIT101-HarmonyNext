@@ -77,6 +77,12 @@ export default function loginHealthTest() {
       expect(classifyAuthFailure(new ApiError('unauthorized', 401))).assertEqual('invalid_credentials');
       expect(classifyAuthFailure(new ApiError('too many requests', 429))).assertEqual('rate_limited');
       expect(classifyAuthFailure(new ApiError('server failed', 503))).assertEqual('server_transient');
+      expect(classifyAuthFailure(new ApiError('HTTP 500', 500,
+        '{"msg":"用户名或密码错误"}'))).assertEqual('invalid_credentials');
+      expect(classifyAuthFailure(new ApiError('HTTP 500', 500,
+        '{"msg":"用户名或密码错误Orz"}'))).assertEqual('invalid_credentials');
+      expect(classifyAuthFailure(new ApiError('HTTP 500', 500,
+        '{"msg":"数据库连接失败"}'))).assertEqual('server_transient');
       expect(classifyAuthFailure(new Error('请输入短信动态码'))).assertEqual('sms_required');
       expect(classifyAuthFailure(new Error('需要图片验证码'))).assertEqual('captcha_required');
       expect(classifyAuthFailure(new Error('2300007 connection failed'))).assertEqual('network_transient');

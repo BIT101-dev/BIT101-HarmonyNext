@@ -476,6 +476,11 @@ export async function loginSchoolSsoPassword(
   if (response.statusCode >= 400) {
     const body = response.bodyText ?? '';
     const looksLikeLoginMarkup = /login-page-flowkey|normalLoginForm|smsLoginForm|secondSmsLoginForm|cas-gateway/i.test(body);
+    // CAS renders captcha controls even when the rejection is a password error.
+    if (looksLikeLoginMarkup && response.statusCode <= 403 &&
+      /用户名或密码错误|账号或密码错误|密码错误|用户不存在|账号不存在/.test(body)) {
+      throw new SchoolPasswordLoginError('账号或密码错误');
+    }
     const requiresCaptcha = /captcha|验证码/i.test(body);
     if (looksLikeLoginMarkup && requiresCaptcha && response.statusCode <= 403) {
       throw new SchoolPasswordLoginError('需要验证码');

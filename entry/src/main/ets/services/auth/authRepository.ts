@@ -3,6 +3,8 @@ import { HttpClient, ApiError, HttpRequest, HttpResponse } from '../../core/netw
 import { encryptPassword } from './encryptPassword';
 import { TokenStore } from '../storage/tokenStore';
 import { md5HexLower } from './encryptPassword';
+import { globalSmsChallengeCoordinator, SmsCodeHandler } from './SmsChallengeCoordinator';
+import { AuthFlowError } from './AuthFailure';
 
 interface Bit101LoginResp { fake_cookie?: string }
 
@@ -14,6 +16,7 @@ export interface InitVerifyResp {
   execution: string;  // REQUIRED
 }
 export interface VerifyPayload {
+  isActive?: () => boolean;
   sid: string;
   salt: string;
   password: string;   // encrypted Base64
@@ -36,6 +39,7 @@ function readVerifyField(body: Record<string, unknown> | string, key: string): s
 }
 
 export interface AuthRepositoryOptions {
+  smsCodeHandler?: SmsCodeHandler;
   baseUrl?: string; // 默认生产地址
   userAgent?: string;
   http?: AuthHttpSource;
@@ -46,10 +50,12 @@ export interface AuthHttpSource {
 }
 
 export class AuthRepository {
+  private smsCodeHandler: SmsCodeHandler;
   private http: AuthHttpSource;
   private tokenStore: TokenStore;
 
   constructor(opts?: AuthRepositoryOptions) {
+    this.smsCodeHandler = opts?.smsCodeHandler ?? globalSmsChallengeCoordinator.createHandler();
     const baseUrl = (opts?.baseUrl ?? 'https://bit101.flwfdd.xyz').replace(/\/$/, '');
     const headers: Record<string, string> = {
       'Accept-Language': 'zh-CN,zh;q=0.9',
@@ -91,7 +97,7 @@ export class AuthRepository {
         password: md5HexLower(params.password || ''),
         token,
         code,
-        loginMode: true,
+        login_mode: true,
       },
     });
     const body: any = typeof res.data === 'object' ? res.data : JSON.parse(res.text);
@@ -161,21 +167,59 @@ export class AuthRepository {
 
   // Step 2
   async verify(payload: VerifyPayload): Promise<VerifyResult> {
+    const assertActive = (): void => {
+      if (payload.isActive && !payload.isActive()) throw new Error('Authentication no longer active');
+    };
+    assertActive();
     const headers: Record<string, string> = { Cookie: payload.cookie };
 
-    const res = await this.http.request<any>({
-      url: '/user/webvpn_verify',
-      method: 'POST',
-      headers,
-      json: {
-        sid: payload.sid,
-        salt: payload.salt,
-        password: payload.password,
-        execution: payload.execution,
-        cookie: payload.cookie,
-        captcha: payload.captcha ?? '',
+    let res: HttpResponse<Object>;
+    try {
+      res = await this.http.request<Object>({
+        url: '/user/webvpn_verify',
+        method: 'POST',
+        headers,
+        json: {
+          sid: payload.sid,
+          salt: payload.salt,
+          password: payload.password,
+          execution: payload.execution,
+          cookie: payload.cookie,
+          captcha: payload.captcha ?? '',
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409) throw error;
+      let challenge: string = '';
+      let maskedPhone: string = '';
+      try {
+        const body = JSON.parse(error.bodyText ?? '') as { challenge?: string; masked_phone?: string };
+        if (typeof body.challenge === 'string') challenge = body.challenge;
+        if (typeof body.masked_phone === 'string' && /^[0-9*+ -]{3,32}$/.test(body.masked_phone) &&
+          body.masked_phone.includes('*')) maskedPhone = body.masked_phone;
+      } catch (_) { /* Reject malformed challenges without requesting input. */ }
+      if (!challenge.trim()) throw new Error('短信验证响应缺少必要参数');
+      assertActive();
+      const code = await this.smsCodeHandler({ phone: '', maskedPhone: maskedPhone || '绑定手机',
+        purpose: 'community_identity' });
+      assertActive();
+      if (!code.trim()) throw new Error('短信验证码不能为空');
+      try {
+        res = await this.http.request<Object>({ url: '/user/webvpn_verify_sms', method: 'POST',
+          json: { challenge, code: code.trim() } });
+      } catch (smsError) {
+        if (smsError instanceof ApiError) {
+          let message: string = '';
+          try { message = (JSON.parse(smsError.bodyText ?? '') as { msg?: string }).msg ?? ''; }
+          catch (_) { /* Preserve unrecognized transport errors. */ }
+          if (message === '短信验证码错误或已失效' || message === '短信验证已过期，请重新认证') {
+            throw new AuthFlowError('sms_required', '短信验证码错误或已失效', smsError);
+          }
+        }
+        throw smsError;
       }
-    });
+    }
+    assertActive();
 
     // 解析 set-cookie
     const sc = (res.headers['set-cookie'] || res.headers['Set-Cookie']) as any;
@@ -216,13 +260,14 @@ export class AuthRepository {
       password: encrypted,
       execution: init.execution,
       cookie: init.cookie,
-      captcha: params.captcha ?? init.captcha ?? ''
+      captcha: params.captcha ?? init.captcha ?? '',
+      isActive: params.isActive,
     });
 
     // ☆ 只有 verify ok 才把 init.cookie 作为生效 cookie 落盘
-    ret.sessionCookie = init.cookie;
-    if (persist && ret.ok && init.cookie) {
-      await this.tokenStore.saveWebvpnCookie(init.cookie);
+    ret.sessionCookie = readVerifyField(ret.body, 'webvpn_cookie') || init.cookie;
+    if (persist && ret.ok && ret.sessionCookie) {
+      await this.tokenStore.saveWebvpnCookie(ret.sessionCookie);
     }
 
     // （可选）保存业务 token/user

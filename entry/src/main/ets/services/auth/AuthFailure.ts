@@ -58,6 +58,11 @@ export function classifyAuthFailure(error: Error): AuthFailureKind {
       return 'rate_limited';
     }
     if (error.status !== undefined && error.status >= 500) {
+      // The production community login endpoint uses HTTP 500 for this explicit rejection.
+      try {
+        const body = JSON.parse(error.bodyText ?? '') as { msg?: string };
+        if (body.msg === '用户名或密码错误' || body.msg === '用户名或密码错误Orz') return 'invalid_credentials';
+      } catch (_) { /* Other server failures retain their transient classification. */ }
       return 'server_transient';
     }
   }

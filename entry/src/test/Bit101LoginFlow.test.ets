@@ -5,14 +5,20 @@ import {
   loginBit101AndVerifyWebvpn,
 } from '../main/ets/services/auth/bit101LoginFlow';
 import { AuthHttpSource, AuthRepository, VerifyResult } from '../main/ets/services/auth/authRepository';
-import { HttpRequest, HttpResponse } from '../main/ets/core/network/httpClient';
+import { ApiError, HttpRequest, HttpResponse } from '../main/ets/core/network/httpClient';
+import { SmsChallengeCancelledError, SmsChallengeInteractionRequiredError } from '../main/ets/services/auth/SmsChallengeCoordinator';
+import { classifyAuthFailure } from '../main/ets/services/auth/AuthFailure';
 
 class AuthHttpFixture implements AuthHttpSource {
   calls: HttpRequest[] = [];
   response: string = '{"fake_cookie":"fixture-session"}';
+  rejection: ApiError | null = null;
+  smsRejection: ApiError | null = null;
 
   async request<T>(req: HttpRequest): Promise<HttpResponse<T>> {
     this.calls.push(req);
+    if (this.rejection) { const error = this.rejection; this.rejection = null; throw error; }
+    if (req.url === '/user/webvpn_verify_sms' && this.smsRejection) throw this.smsRejection;
     return { status: 200, headers: {}, text: this.response, data: JSON.parse(this.response) as T };
   }
 }
@@ -63,6 +69,69 @@ class FakeAuth implements Bit101LoginFlowAuth {
 
 export default function bit101LoginFlowTest() {
   describe('BIT101 login flow', () => {
+    it('keeps rejected SMS codes distinct from transient backend failures', 0, async () => {
+      const http = new AuthHttpFixture();
+      http.rejection = new ApiError('HTTP 409', 409, '{"challenge":"opaque"}');
+      http.smsRejection = new ApiError('HTTP 500', 500, '{"msg":"短信验证码错误或已失效"}');
+      const auth = new AuthRepository({ http, smsCodeHandler: async () => 'fixture' });
+      let kind = '';
+      try { await auth.verify({ sid: 'fixture', salt: 'salt', password: 'encrypted',
+        execution: 'flow', cookie: 'cookie', captcha: '' }); }
+      catch (error) { kind = classifyAuthFailure(error as Error); }
+      expect(kind).assertEqual('sms_required'); expect(http.calls.length).assertEqual(2);
+    });
+    it('rejects malformed challenges without prompting or submitting SMS', 0, async () => {
+      for (const raw of ['{}', '{"challenge":42}', '{"challenge":" "}']) {
+        const http = new AuthHttpFixture();
+        http.rejection = new ApiError('HTTP 409', 409, raw);
+        let prompts = 0; let rejected = false;
+        const auth = new AuthRepository({ http, smsCodeHandler: async () => { prompts++; return 'fixture'; } });
+        try { await auth.verify({ sid: 'fixture', salt: 'salt', password: 'encrypted',
+          execution: 'flow', cookie: 'cookie', captcha: '' }); } catch (_) { rejected = true; }
+        expect(rejected).assertTrue(); expect(prompts).assertEqual(0); expect(http.calls.length).assertEqual(1);
+      }
+    });
+    it('stops an SMS continuation when authentication ends while waiting', 0, async () => {
+      const http = new AuthHttpFixture();
+      http.rejection = new ApiError('HTTP 409', 409, '{"challenge":"opaque"}');
+      let active = true; let rejected = false;
+      const auth = new AuthRepository({ http, smsCodeHandler: async () => { active = false; return 'fixture'; } });
+      try { await auth.verify({ sid: 'fixture', salt: 'salt', password: 'encrypted',
+        execution: 'flow', cookie: 'cookie', captcha: '', isActive: () => active }); } catch (_) { rejected = true; }
+      expect(rejected).assertTrue(); expect(http.calls.length).assertEqual(1);
+    });
+    it('resumes a real backend SMS challenge without repeating password verification', 0, async () => {
+      const http = new AuthHttpFixture();
+      http.rejection = new ApiError('HTTP 409', 409,
+        '{"challenge":"opaque-fixture","masked_phone":"138****0000"}');
+      http.response = '{"token":"proof","code":"proof-code","webvpn_cookie":"school-fixture"}';
+      let prompts = 0;
+      const auth = new AuthRepository({ http, smsCodeHandler: async request => {
+        prompts++; expect(request.phone).assertEqual('');
+        expect(request.maskedPhone).assertEqual('138****0000'); return ' fixture-code ';
+      } });
+      const result = await auth.verify({ sid: 'fixture', salt: 'salt', password: 'encrypted',
+        execution: 'flow', cookie: 'cookie', captcha: '' });
+      expect(result.ok).assertTrue(); expect(prompts).assertEqual(1);
+      expect(http.calls.length).assertEqual(2);
+      expect(http.calls[1].url).assertEqual('/user/webvpn_verify_sms');
+      const payload = http.calls[1].json as Record<string, Object>;
+      expect(payload['challenge']).assertEqual('opaque-fixture');
+      expect(payload['code']).assertEqual('fixture-code');
+      expect(payload['password']).assertUndefined();
+    });
+    it('keeps cancelled and noninteractive SMS requests from submitting a code', 0, async () => {
+      const cancellations: Error[] = [new SmsChallengeCancelledError(), new SmsChallengeInteractionRequiredError()];
+      for (const cancellation of cancellations) {
+        const http = new AuthHttpFixture();
+        http.rejection = new ApiError('HTTP 409', 409, '{"challenge":"opaque-fixture"}');
+        const auth = new AuthRepository({ http, smsCodeHandler: async () => { throw cancellation; } });
+        let caught = false;
+        try { await auth.verify({ sid: 'fixture', salt: 'salt', password: 'encrypted',
+          execution: 'flow', cookie: 'cookie', captcha: '' }); } catch (error) { caught = error === cancellation; }
+        expect(caught).assertTrue(); expect(http.calls.length).assertEqual(1);
+      }
+    });
     it('stops automatic identity login before register when foreground is lost', 0, async () => {
       const auth = new FakeAuth();
       let checks = 0; let failed = false;
@@ -100,7 +169,7 @@ export default function bit101LoginFlowTest() {
       expect(body['password']).assertEqual('8fe4c11451281c094a6578e6ddbf5eed');
       expect(body['token']).assertEqual('fixture-token');
       expect(body['code']).assertEqual('123456');
-      expect(body['loginMode']).assertTrue();
+      expect(body['login_mode']).assertTrue();
     });
 
     it('rejects missing verification fields before sending register and malformed fake cookies', 0, async () => {
